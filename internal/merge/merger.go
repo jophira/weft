@@ -271,8 +271,8 @@ func (m *Merger) applyTransform(root string, data []byte) []byte {
 }
 
 // collectPaths walks root and adds each non-hidden file's relative path to seen.
-// Hidden directories and files (names starting with ".") are skipped, except
-// the root directory itself which may have a hidden name (e.g. ~/.claude).
+// Hidden directories and files (names starting with ".") are skipped, except a
+// plugin directory and the root itself, which may be hidden (e.g. ~/.claude).
 func collectPaths(root string, seen map[string]struct{}) error {
 	return filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -281,7 +281,7 @@ func collectPaths(root string, seen map[string]struct{}) error {
 		// Skip hidden dirs — but never skip the root itself, which may be
 		// named with a leading dot (e.g. ~/.claude).
 		if d.IsDir() {
-			if path != root && strings.HasPrefix(d.Name(), ".") {
+			if path != root && strings.HasPrefix(d.Name(), ".") && !IsPluginDir(path) {
 				return filepath.SkipDir
 			}
 			return nil

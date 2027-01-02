@@ -118,6 +118,28 @@ func TestWatchSetAddTree_skipsHiddenDirs(t *testing.T) {
 	}
 }
 
+func TestWatchSetAddTree_watchesPluginDir(t *testing.T) {
+	dir := t.TempDir()
+	plugin := filepath.Join(dir, "skills", "mill", ".claude-plugin")
+	git := filepath.Join(dir, "skills", "mill", ".git")
+	for _, d := range []string{plugin, git} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	set := newTestWatchSet(t)
+	if err := set.addTree(dir); err != nil {
+		t.Fatalf("addTree: %v", err)
+	}
+	if !set.has(plugin) {
+		t.Errorf("%s is not watched, so an edit to plugin.json goes unnoticed", plugin)
+	}
+	if set.has(git) {
+		t.Errorf("%s is watched, want other hidden dirs skipped", git)
+	}
+}
+
 func TestWatchSetAddTree_deduplicatesAcrossCalls(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(dir, "sub"), 0o755); err != nil {

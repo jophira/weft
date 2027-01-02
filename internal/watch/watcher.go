@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/fsnotify/fsnotify"
+
+	"github.com/jophira/weft/internal/merge"
 )
 
 // maxWatchDirs is a safety ceiling on the number of directories watched at once.
@@ -397,8 +399,8 @@ func (s *watchSet) addTree(root string) error {
 		if !d.IsDir() {
 			return nil
 		}
-		// Skip hidden directories (except the root itself, which may start with ".").
-		if path != root && strings.HasPrefix(d.Name(), ".") {
+		// Skip the hidden directories the merger skips (the root may start with ".").
+		if path != root && strings.HasPrefix(d.Name(), ".") && !merge.IsPluginDir(path) {
 			return filepath.SkipDir
 		}
 		if s.full() {

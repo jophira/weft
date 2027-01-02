@@ -1,14 +1,17 @@
 package merge
 
 import (
+	"path/filepath"
+
 	"github.com/jophira/weft/internal/frontmatter"
 	"github.com/jophira/weft/internal/profile"
 )
 
 // WholeFile reports whether rel is projected as its last contributor's copy,
-// because concatenating a front-matter file yields one the harness cannot parse.
+// because concatenating a front-matter file or a plugin's JSON yields one the
+// harness cannot parse.
 func WholeFile(o profile.Overlay, rel string, bodies [][]byte) bool {
-	if o != profile.OverlayMerge {
+	if o != profile.OverlayMerge || IsPluginDir(filepath.Dir(rel)) {
 		return true
 	}
 	if rel == instructionFile {
