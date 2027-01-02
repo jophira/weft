@@ -16,6 +16,14 @@ from, so keep entries written for someone deciding whether to upgrade.
   set. A rule with `detect: interactive` is left out of headless slick-conductor
   steps, so they stop paying for rules written for a person watching.
 
+### Fixed
+
+- **`weft source remove` drops the source from every profile** (#352). It
+  refuses when a profile would be left with no sources. A running watcher no
+  longer recreates the removed source's folder or writes edits into it, and
+  `weft source rename` onto a name a profile already lists no longer lists it
+  twice.
+
 ### Security
 
 - **Conflict backups and the merge work file are written owner-only** (#327).

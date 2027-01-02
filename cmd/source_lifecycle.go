@@ -8,6 +8,7 @@ import (
 
 	"github.com/jophira/weft/internal/homemove"
 	"github.com/jophira/weft/internal/locate"
+	"github.com/jophira/weft/internal/profile"
 	"github.com/jophira/weft/internal/source"
 )
 
@@ -124,7 +125,7 @@ pointing at a source that no longer exists.`,
 		out := cmd.OutOrStdout()
 		fmt.Fprintf(out, "✓ source renamed %q -> %q\n", oldName, newName)
 
-		updated, err := renameSourceInProfiles(oldName, newName)
+		updated, err := rewriteSourceInProfiles(oldName, newName)
 		if err != nil {
 			return fmt.Errorf("source renamed, but updating profiles failed: %w", err)
 		}
@@ -138,10 +139,12 @@ pointing at a source that no longer exists.`,
 	},
 }
 
-// renameSourceInProfiles rewrites old -> new in every profile's sources list and
-// write-back config, persisting only the profiles that changed. Returns the
-// names of the profiles it updated.
-func renameSourceInProfiles(oldName, newName string) ([]string, error) {
+// rewriteSourceInProfiles renames oldName to newName in every profile's sources
+// list and write-back config, or drops it when newName is "". Duplicates are
+// collapsed keeping the first occurrence. Every profile is rewritten in memory
+// before any is persisted, so a refusal writes nothing. Returns the names of the
+// profiles it updated.
+func rewriteSourceInProfiles(oldName, newName string) ([]string, error) {
 	pm, err := newProfileManager()
 	if err != nil {
 		return nil, err
@@ -150,31 +153,59 @@ func renameSourceInProfiles(oldName, newName string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	var updated []string
+	var changedProfiles []profile.Profile
 	for _, p := range profiles {
 		changed := false
-		for i, src := range p.Sources {
+		seen := make(map[string]bool, len(p.Sources))
+		newSources := make([]string, 0, len(p.Sources))
+		for _, src := range p.Sources {
 			if src == oldName {
-				p.Sources[i] = newName
 				changed = true
+				if newName == "" {
+					continue
+				}
+				src = newName
 			}
+			if seen[src] {
+				changed = true
+				continue
+			}
+			seen[src] = true
+			newSources = append(newSources, src)
 		}
 		if p.WriteBack.Default == oldName {
 			p.WriteBack.Default = newName
 			changed = true
 		}
 		for k, v := range p.WriteBack.Overrides {
-			if v == oldName {
+			if v != oldName {
+				continue
+			}
+			changed = true
+			if newName == "" {
+				delete(p.WriteBack.Overrides, k) // deleting during range is safe in Go (cf. Java: no ConcurrentModificationException)
+			} else {
 				p.WriteBack.Overrides[k] = newName
-				changed = true
 			}
 		}
-		if changed {
-			if err := pm.Update(p); err != nil {
-				return updated, fmt.Errorf("updating profile %q: %w", p.Name, err)
-			}
-			updated = append(updated, p.Name)
+		if !changed {
+			continue
 		}
+		// FileManager.Update does not validate, so the empty-profile rule is enforced here;
+		// a profile that was already empty is not this call's doing.
+		if len(p.Sources) > 0 && len(newSources) == 0 {
+			return nil, fmt.Errorf("removing %q would leave profile %q with no sources; add another source or delete the profile first", oldName, p.Name)
+		}
+		p.Sources = newSources
+		changedProfiles = append(changedProfiles, p)
+	}
+
+	var updated []string
+	for _, p := range changedProfiles {
+		if err := pm.Update(p); err != nil {
+			return updated, fmt.Errorf("updating profile %q: %w", p.Name, err)
+		}
+		updated = append(updated, p.Name)
 	}
 	return updated, nil
 }

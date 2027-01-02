@@ -120,6 +120,22 @@ func TestEnsureInstructionFile_idempotentWhenPresent(t *testing.T) {
 	}
 }
 
+func TestEnsureInstructionFile_noOpWhenRootMissing(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "gone")
+	s := source.Source{Name: "gone", Root: root, Structure: source.DefaultStructure()}
+
+	created, err := s.EnsureInstructionFile()
+	if err != nil {
+		t.Fatalf("EnsureInstructionFile: %v", err)
+	}
+	if created {
+		t.Error("expected created=false for a missing root")
+	}
+	if _, err := os.Stat(root); !os.IsNotExist(err) {
+		t.Error("root was created")
+	}
+}
+
 func TestEnsureInstructionFile_noOpForHierarchicalSource(t *testing.T) {
 	root := t.TempDir()
 	s := source.Source{
