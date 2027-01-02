@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1012,61 +1013,68 @@ func runProfileUse(name string, watchMode bool) error {
 
 	// 6. Enter watch mode unless opted out.
 	if watchMode {
-		return runWatchLoop(name, p, roots, srcs, cfgDir)
+		// NotifyContext turns SIGINT/SIGTERM into ctx cancellation (cf. Java: a shutdown hook).
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		return runWatchLoop(ctx, name, p, roots, srcs, cfgDir)
 	}
 
 	return nil
 }
 
-// writeRunState publishes the watcher's runstate sidecar (best-effort). A write
-// failure is logged but never aborts the watcher — the sidecar is advisory.
-func writeRunState(cfgDir, profileName string) {
-	if err := runstate.Write(cfgDir, runstate.RunState{
-		PID:       os.Getpid(),
-		Profile:   profileName,
-		ConfigDir: cfgDir,
-		StartedAt: time.Now().UTC(),
-	}); err != nil {
+// writeRunState publishes rs as the watcher's runstate sidecar, stamping this
+// process's pid. A write failure is only logged, since the sidecar is advisory.
+func writeRunState(cfgDir string, rs runstate.RunState) {
+	rs.PID = os.Getpid()
+	rs.ConfigDir = cfgDir
+	if err := runstate.Write(cfgDir, rs); err != nil {
 		slog.Warn("writing watcher runstate", slog.Any("error", err))
 	}
 }
 
+// handoffTimeout bounds how long a handing-off CLI waits for the watcher's
+// acknowledgement; a variable so tests can shorten it.
+var handoffTimeout = 30 * time.Second
+
 // handOffToRunningWatcher persists name as the active profile so a weft watcher
-// already running (holding the singleton lock) picks it up via its config.yaml
-// watch and hot-swaps to it. The profile is resolved first so typos fail fast
-// here rather than silently in the other process.
+// already running (holding the singleton lock) rebuilds it from disk via its
+// config.yaml watch, then waits for the watcher to confirm in runstate. The
+// profile is resolved first so a typo fails here, in the caller's terminal.
 func handOffToRunningWatcher(cfgDir, name string) error {
 	if _, _, _, err := resolveProfileRoots(name); err != nil {
 		return err
 	}
+	requested := time.Now()
 	if err := config.SetActiveProfile(name); err != nil {
 		return fmt.Errorf("handing off to running watcher: %w", err)
 	}
-	fmt.Printf("✓ Handed %q off to the running weft watcher%s — it will switch and re-apply.\n",
-		name, runningWatcherSuffix(cfgDir))
-	return nil
-}
-
-// runningWatcherSuffix returns a parenthetical describing the live watcher
-// (pid, current profile) for user-facing messages, or "" when none is known.
-func runningWatcherSuffix(cfgDir string) string {
-	rs, err := runstate.Read(cfgDir)
-	if err != nil || rs == nil {
-		return ""
+	for deadline := requested.Add(handoffTimeout); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
+		rs, err := runstate.Read(cfgDir)
+		// No runstate is a watcher still starting or one that died; probing the
+		// lock to tell them apart would race a starting watcher, so the deadline decides.
+		if err != nil || rs == nil {
+			continue
+		}
+		if !rs.HandoffAt.After(requested) || rs.HandoffProfile != name {
+			continue
+		}
+		if rs.HandoffError != "" {
+			return fmt.Errorf("watcher (pid %d) could not apply %q: %s; still serving %q", rs.PID, name, rs.HandoffError, rs.Profile)
+		}
+		fmt.Printf("✓ %q re-applied by the running weft watcher (pid %d)\n", name, rs.PID)
+		return nil
 	}
-	return fmt.Sprintf(" (pid %d, was serving %q)", rs.PID, rs.Profile)
+	return fmt.Errorf("handoff to %q was not confirmed by the watcher within %s; run \"weft profile use %s --no-watch\" to apply it now",
+		name, handoffTimeout, name)
 }
 
-// runWatchLoop keeps weft running, re-applying on source changes and writing
-// back external target edits. It also watches config.yaml so that a second
-// `weft profile use <other>` (which hands off via handOffToRunningWatcher)
-// hot-swaps the active profile in place — tearing down the current watchers and
-// standing up a fresh set for the new profile — instead of requiring a restart.
-func runWatchLoop(name string, p *profile.Profile, roots []string, srcs []source.Source, cfgDir string) error {
+// runWatchLoop keeps weft running until ctx is cancelled, re-applying on source
+// changes and writing back external target edits. It also watches config.yaml
+// so that a second `weft profile use` (which hands off via
+// handOffToRunningWatcher) rebuilds the named profile in place, tearing down the
+// current watchers and standing up a fresh set with no restart.
+func runWatchLoop(ctx context.Context, name string, p *profile.Profile, roots []string, srcs []source.Source, cfgDir string) error {
 	fmt.Println("\nWatching for changes... (Ctrl-C to stop)")
-
-	sig := make(chan os.Signal, 1)
-	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
 
 	// Signalled (coalesced) whenever config.yaml changes; the loop then reads
 	// the authoritative active_profile fresh, so a dropped signal never loses
@@ -1094,46 +1102,64 @@ func runWatchLoop(name string, p *profile.Profile, roots []string, srcs []source
 	// Publish watcher runstate so other commands can report "already running"
 	// with detail and `weft status` can show it. Best-effort: a failure to
 	// write the sidecar must not stop the watcher.
-	writeRunState(cfgDir, current)
+	// StartedAt is set once here so `weft status` uptime survives every swap.
+	state := runstate.RunState{Profile: current, StartedAt: time.Now().UTC()}
+	writeRunState(cfgDir, state)
 	defer func() { _ = runstate.Clear(cfgDir) }()
 
 	for {
 		select {
-		case <-sig:
+		case <-ctx.Done():
 			stopWatchers()
 			fmt.Println("\nWatcher stopped.")
 			return nil
 
 		case <-swap:
+			// Taken before the read, so an acknowledgement never confirms a
+			// request written after this apply read its profile.
+			readAt := time.Now().UTC()
 			next, readErr := config.ReadActiveProfile()
 			if readErr != nil {
-				fmt.Fprintf(os.Stderr, "[weft] reading active profile: %v — staying on %q\n", readErr, current)
+				fmt.Fprintf(os.Stderr, "[weft] reading active profile: %v; staying on %q\n", readErr, current)
 				continue
 			}
-			if next == "" || next == current {
-				continue // no change, or our own write echoed back
+			if next == "" {
+				continue
 			}
+			state.HandoffAt, state.HandoffProfile = readAt, next
 			// Resolve the new profile before tearing anything down, so a bad
 			// hand-off leaves the current watchers untouched.
 			np, nroots, nsrcs, rErr := resolveProfileRoots(next)
 			if rErr != nil {
-				fmt.Fprintf(os.Stderr, "[weft] hot-swap to %q failed: %v — staying on %q\n", next, rErr, current)
+				fmt.Fprintf(os.Stderr, "[weft] hot-swap to %q failed: %v; staying on %q\n", next, rErr, current)
+				state.HandoffError = rErr.Error()
+				writeRunState(cfgDir, state)
+				slog.Error("watch.handoff", slog.String("profile", next), slog.Bool("ok", false), slog.String("error", rErr.Error()))
 				continue
 			}
 			stopWatchers()
 			if applyErr := mergeAndApply(np, nroots, nsrcs, cfgDir, false); applyErr != nil {
-				fmt.Fprintf(os.Stderr, "[weft] hot-swap apply for %q failed: %v — reverting to %q\n", next, applyErr, current)
+				fmt.Fprintf(os.Stderr, "[weft] hot-swap apply for %q failed: %v; reverting to %q\n", next, applyErr, current)
 				if stopWatchers, err = startProfileWatchers(p, roots, srcs, cfgDir); err != nil {
 					return err
 				}
+				state.HandoffError = applyErr.Error()
+				writeRunState(cfgDir, state)
+				slog.Error("watch.handoff", slog.String("profile", next), slog.Bool("ok", false), slog.String("error", applyErr.Error()))
 				continue
+			}
+			verb := "switched"
+			if next == current {
+				verb = "re-applied"
 			}
 			p, roots, srcs, current = np, nroots, nsrcs, next
 			if stopWatchers, err = startProfileWatchers(p, roots, srcs, cfgDir); err != nil {
 				return err
 			}
-			writeRunState(cfgDir, current) // reflect the new profile in runstate
-			fmt.Printf("\n[weft] profile switched → %s\n", current)
+			state.Profile, state.HandoffError = current, ""
+			writeRunState(cfgDir, state)
+			slog.Info("watch.handoff", slog.String("profile", next), slog.Bool("ok", true))
+			fmt.Printf("\n[weft] profile %s → %s\n", verb, current)
 			if resolvedTargets := p.ResolvedTargets(); len(resolvedTargets) > 0 {
 				fmt.Printf("[weft] targets: %s\n", strings.Join(resolvedTargets, ", "))
 			}

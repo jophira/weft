@@ -34,7 +34,8 @@ const (
 // subdirectories that do not exist are skipped with a warning. Returns an error
 // if the total directory count across all roots exceeds maxWatchDirs.
 //
-// Returns a stop function that shuts down the watcher; fn is invoked from a
+// Returns a stop function that shuts down the watcher and waits for an
+// in-flight fn to return, so fn must never call it. fn is invoked from a
 // goroutine and must be safe for concurrent use.
 func Debounced(roots []string, debounce time.Duration, fn func()) (stop func(), err error) {
 	w, err := fsnotify.NewWatcher()
@@ -55,7 +56,9 @@ func Debounced(roots []string, debounce time.Duration, fn func()) (stop func(), 
 	}
 
 	done := make(chan struct{})
+	exited := make(chan struct{})
 	go func() {
+		defer close(exited)
 		defer func() { _ = w.Close() }()
 		timer := time.NewTimer(0)
 		if !timer.Stop() {
@@ -94,7 +97,10 @@ func Debounced(roots []string, debounce time.Duration, fn func()) (stop func(), 
 	}()
 
 	var once sync.Once
-	return func() { once.Do(func() { close(done) }) }, nil
+	return func() {
+		once.Do(func() { close(done) })
+		<-exited
+	}, nil
 }
 
 // DebouncedFile watches a single file for changes and calls fn after debounce

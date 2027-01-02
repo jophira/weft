@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -343,7 +344,14 @@ func TestDebounced_callbackFires(t *testing.T) {
 	dir := t.TempDir()
 	ch := make(chan struct{}, 1)
 
-	stop, err := watch.Debounced([]string{dir}, shortDebounce, func() { ch <- struct{}{} })
+	// A non-blocking send, since stop now waits for the callback and a second
+	// firing would otherwise block it forever.
+	stop, err := watch.Debounced([]string{dir}, shortDebounce, func() {
+		select {
+		case ch <- struct{}{}:
+		default:
+		}
+	})
 	if err != nil {
 		t.Fatalf("Debounced: %v", err)
 	}
@@ -374,6 +382,44 @@ func TestDebounced_stopIsSafe(t *testing.T) {
 	}
 	stop()
 	stop() // idempotent — must not panic
+}
+
+func TestDebounced_stopWaitsForInFlightCallback(t *testing.T) {
+	dir := t.TempDir()
+	entered := make(chan struct{}, 1)
+	release := make(chan struct{})
+	var finished atomic.Bool
+	stop, err := watch.Debounced([]string{dir}, shortDebounce, func() {
+		select {
+		case entered <- struct{}{}:
+		default:
+		}
+		<-release
+		finished.Store(true)
+	})
+	if err != nil {
+		t.Fatalf("Debounced: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "CLAUDE.md"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-entered:
+	case <-time.After(waitBudget):
+		t.Fatal("Debounced: timed out waiting for callback")
+	}
+	stopped := make(chan struct{})
+	go func() { stop(); close(stopped) }()
+	select {
+	case <-stopped:
+		t.Fatal("stop returned while the callback was still running")
+	case <-time.After(shortDebounce * 3):
+	}
+	close(release)
+	<-stopped
+	if !finished.Load() {
+		t.Error("stop returned before the callback finished")
+	}
 }
 
 // ── DebouncedFile ───────────────────────────────────────────────────────────

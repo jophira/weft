@@ -108,7 +108,7 @@ func TestAutostartRun_should_hand_off_to_a_manual_profile_use(t *testing.T) {
 
 	out := runWeft(t, home, "profile", "use", "beta")
 
-	mustContain(t, "profile use during autostart", out, "Handed \"beta\" off to the running weft watcher")
+	mustContain(t, "profile use during autostart", out, "re-applied by the running weft watcher")
 	mustNotContain(t, "profile use during autostart", out, "Watching for changes")
 }
 
