@@ -9,15 +9,40 @@ from, so keep entries written for someone deciding whether to upgrade.
 
 ## [Unreleased]
 
+## [0.4.0] - 2027-01-02
+
+A long `CLAUDE.md` no longer keeps your shared rules from reaching Claude Code,
+and weft warns you when its output is too long to load.
+
 ### Added
 
+- **A warning when the rules are too long for Claude Code** (#333). Claude Code
+  passes on at most 10,000 characters of a hook's output and replaces anything
+  longer with a short preview. `weft rules resolve` now starts such output with
+  a warning that names its size and the three largest parts. `weft doctor`
+  reports the same when you run it inside the repository.
 - **Rules can load only in interactive sessions** (#322). A rule's `detect`
   predicate can read `interactive`, which is false when `CONDUCTOR_RUN_ID` is
   set. A rule with `detect: interactive` is left out of headless slick-conductor
   steps, so they stop paying for rules written for a person watching.
 
+### Changed
+
+- **Claude Code hooks no longer get a second copy of `CLAUDE.md`** (#333). When
+  `weft rules resolve` runs as a Claude Code hook, it leaves out `CLAUDE.md` and
+  `.claude/CLAUDE.md`, since Claude Code loads both itself. Instruction files of
+  other harnesses stay in, and so does everything when you run the command by
+  hand or from another harness.
+- Dependencies (#362): Go 1.26.12, `doublestar` 4.10.9, `go-git` 5.19.5,
+  `go-diff` 1.4.5, `golang.org/x/crypto` 0.62.0 and `golang.org/x/sys` 0.51.0.
+
 ### Fixed
 
+- **`weft project sync` no longer adds a second resolver hook** (#349). It skips
+  a project when your user-level Claude Code settings already run
+  `weft rules resolve`, and says which file does. A project hook added by an
+  earlier version stays, so delete it from `.claude/settings.local.json` if both
+  run.
 - **`weft source remove` drops the source from every profile** (#352). It
   refuses when a profile would be left with no sources. A running watcher no
   longer recreates the removed source's folder or writes edits into it, and
