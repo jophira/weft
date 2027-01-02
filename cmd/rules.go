@@ -98,36 +98,7 @@ Examples:
 				return err
 			}
 		} else {
-			bundle := layerBundles(ress)
-			// Append the repo's work-plane knowledge base (most-specific, last).
-			// Best-effort: a KB error must never break the rule bundle a hook
-			// consumes.
-			if !rulesNoWork {
-				if wb, wErr := workPlaneBundle(repoAbs); wErr != nil {
-					fmt.Fprintf(os.Stderr, "weft: work-plane knowledge skipped: %v\n", wErr)
-				} else if wb != "" {
-					if bundle != "" {
-						bundle += "\n\n"
-					}
-					bundle += wb
-				}
-			}
-			// Append the repository's own instruction files last, so a rule
-			// written in the repo beats a general one from a global source.
-			// This is what carries project scope to hook-delivered harnesses:
-			// they run this command and read its stdout, so a rule someone put
-			// in CLAUDE.md reaches every harness working in the repository.
-			if !rulesNoProject {
-				if pb, pErr := projectInputBundle(repoAbs); pErr != nil {
-					fmt.Fprintf(os.Stderr, "weft: project instructions skipped: %v\n", pErr)
-				} else if pb != "" {
-					if bundle != "" {
-						bundle += "\n\n"
-					}
-					bundle += pb
-				}
-			}
-			fmt.Fprintln(out, bundle)
+			fmt.Fprintln(out, hookOutput(repoAbs, ress, rulesNoWork, rulesNoProject, os.Stderr))
 		}
 
 		// Persistence is opt-in and best-effort: it must never corrupt the
@@ -139,6 +110,38 @@ Examples:
 		}
 		return nil
 	},
+}
+
+// hookOutput writes errors on the optional parts to errOut, since a hook must
+// never lose its output over them.
+func hookOutput(repoAbs string, ress []sourceResolution, noWork, noProject bool, errOut io.Writer) string {
+	bundle := layerBundles(ress)
+	// The work-plane knowledge base is more specific than any source rule, so
+	// it comes after them.
+	if !noWork {
+		if wb, wErr := workPlaneBundle(repoAbs); wErr != nil {
+			fmt.Fprintf(errOut, "weft: work-plane knowledge skipped: %v\n", wErr)
+		} else if wb != "" {
+			if bundle != "" {
+				bundle += "\n\n"
+			}
+			bundle += wb
+		}
+	}
+	// The repository's own instruction files come last, so a rule written in
+	// the repo beats a general one, and a rule in CLAUDE.md reaches every
+	// hook-delivered harness working in the repository.
+	if !noProject {
+		if pb, pErr := projectInputBundle(repoAbs); pErr != nil {
+			fmt.Fprintf(errOut, "weft: project instructions skipped: %v\n", pErr)
+		} else if pb != "" {
+			if bundle != "" {
+				bundle += "\n\n"
+			}
+			bundle += pb
+		}
+	}
+	return bundle
 }
 
 // logResolve records one resolve to the event log.
