@@ -1,6 +1,8 @@
 package harness
 
 import (
+	"path/filepath"
+
 	"github.com/jophira/weft/internal/locate"
 )
 
@@ -62,10 +64,24 @@ func (c *ClaudeCode) InstructionSpec() (InstructionSpec, error) {
 // even though @-imports would work there too.
 func (c *ClaudeCode) ProjectSpec() ProjectSpec {
 	return ProjectSpec{
-		Delivery: ProjectHook,
-		Path:     ".claude/settings.local.json",
-		Inputs:   []string{"CLAUDE.md", ".claude/CLAUDE.md"},
+		Delivery:     ProjectHook,
+		Path:         ".claude/settings.local.json",
+		Inputs:       []string{"CLAUDE.md", ".claude/CLAUDE.md"},
+		UserSettings: c.userSettings(),
 	}
+}
+
+// userSettings returns the one user settings file Claude Code reads: it uses
+// CLAUDE_CONFIG_DIR in place of ~/.claude, never both.
+func (c *ClaudeCode) userSettings() []string {
+	if dir := locate.EnvUnlessIsolated("CLAUDE_CONFIG_DIR"); dir != "" {
+		return []string{filepath.Join(dir, "settings.json")}
+	}
+	path, err := c.SettingsPath()
+	if err != nil {
+		return nil
+	}
+	return []string{path}
 }
 
 // KnownFiles: Claude Code has the widest surface of any harness weft targets,

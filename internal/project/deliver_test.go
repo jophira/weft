@@ -248,7 +248,7 @@ func TestImportPathsFor_alwaysKeepsResolverRules(t *testing.T) {
 
 func TestDeliverHook_createsSettingsWithHook(t *testing.T) {
 	root := t.TempDir()
-	wrote, err := DeliverHook(root, ".claude/settings.local.json")
+	wrote, _, err := DeliverHook(root, ".claude/settings.local.json", nil)
 	if err != nil {
 		t.Fatalf("DeliverHook: %v", err)
 	}
@@ -263,10 +263,10 @@ func TestDeliverHook_createsSettingsWithHook(t *testing.T) {
 
 func TestDeliverHook_isIdempotent(t *testing.T) {
 	root := t.TempDir()
-	if _, err := DeliverHook(root, ".claude/settings.local.json"); err != nil {
+	if _, _, err := DeliverHook(root, ".claude/settings.local.json", nil); err != nil {
 		t.Fatalf("first: %v", err)
 	}
-	wrote, err := DeliverHook(root, ".claude/settings.local.json")
+	wrote, _, err := DeliverHook(root, ".claude/settings.local.json", nil)
 	if err != nil {
 		t.Fatalf("second: %v", err)
 	}
@@ -282,7 +282,7 @@ func TestDeliverHook_preservesTheUsersOwnSettings(t *testing.T) {
 	path := filepath.Join(root, ".claude", "settings.local.json")
 	write(t, path, `{"permissions":{"allow":["Bash(ls:*)"]},"env":{"FOO":"bar"}}`)
 
-	if _, err := DeliverHook(root, ".claude/settings.local.json"); err != nil {
+	if _, _, err := DeliverHook(root, ".claude/settings.local.json", nil); err != nil {
 		t.Fatalf("DeliverHook: %v", err)
 	}
 	var doc map[string]any
@@ -302,7 +302,7 @@ func TestDeliverHook_keepsExistingSessionStartHooks(t *testing.T) {
 	path := filepath.Join(root, ".claude", "settings.local.json")
 	write(t, path, `{"hooks":{"SessionStart":[{"matcher":"startup","hooks":[{"type":"command","command":"echo hi"}]}]}}`)
 
-	if _, err := DeliverHook(root, ".claude/settings.local.json"); err != nil {
+	if _, _, err := DeliverHook(root, ".claude/settings.local.json", nil); err != nil {
 		t.Fatalf("DeliverHook: %v", err)
 	}
 	body := read(t, path)
@@ -320,11 +320,75 @@ func TestDeliverHook_refusesInvalidJSONRatherThanOverwriting(t *testing.T) {
 	original := `{"permissions": oops`
 	write(t, path, original)
 
-	if _, err := DeliverHook(root, ".claude/settings.local.json"); err == nil {
+	if _, _, err := DeliverHook(root, ".claude/settings.local.json", nil); err == nil {
 		t.Error("DeliverHook accepted invalid JSON, want a refusal")
 	}
 	if got := read(t, path); got != original {
 		t.Errorf("file was modified despite the refusal:\n%s", got)
+	}
+}
+
+const resolverSettings = `{"hooks":{"SessionStart":[{"matcher":"startup|resume|clear|compact","hooks":[{"type":"command","command":"weft rules resolve"}]}]}}`
+
+func TestDeliverHook_skipsWhenUserSettingsRunResolver(t *testing.T) {
+	root := t.TempDir()
+	user := filepath.Join(t.TempDir(), "settings.json")
+	write(t, user, resolverSettings)
+
+	wrote, skippedBy, err := DeliverHook(root, ".claude/settings.local.json", []string{user})
+	if err != nil {
+		t.Fatalf("DeliverHook: %v", err)
+	}
+	if wrote {
+		t.Error("wrote = true, want the hook skipped")
+	}
+	if skippedBy != user {
+		t.Errorf("skippedBy = %q, want %q", skippedBy, user)
+	}
+	if _, err := os.Stat(filepath.Join(root, ".claude", "settings.local.json")); !os.IsNotExist(err) {
+		t.Errorf("project settings exist (stat err %v), want none", err)
+	}
+}
+
+func TestDeliverHook_addsWhenUserSettingsLackResolver(t *testing.T) {
+	root := t.TempDir()
+	user := filepath.Join(t.TempDir(), "settings.json")
+	write(t, user, `{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"echo hi"}]}]}}`)
+
+	wrote, skippedBy, err := DeliverHook(root, ".claude/settings.local.json", []string{user})
+	if err != nil {
+		t.Fatalf("DeliverHook: %v", err)
+	}
+	if !wrote || skippedBy != "" {
+		t.Errorf("wrote = %v, skippedBy = %q, want a write and no skip", wrote, skippedBy)
+	}
+	if body := read(t, filepath.Join(root, ".claude", "settings.local.json")); !strings.Contains(body, HookCommand) {
+		t.Errorf("settings = %s, want the resolver command", body)
+	}
+}
+
+func TestDeliverHook_userSettingsMissingOrInvalid(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		content string // "" leaves the file missing
+	}{
+		{name: "missing"},
+		{name: "invalid", content: `{oops`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			user := filepath.Join(t.TempDir(), "settings.json")
+			if tc.content != "" {
+				write(t, user, tc.content)
+			}
+			wrote, skippedBy, err := DeliverHook(root, ".claude/settings.local.json", []string{user})
+			if err != nil {
+				t.Fatalf("DeliverHook: %v", err)
+			}
+			if !wrote || skippedBy != "" {
+				t.Errorf("wrote = %v, skippedBy = %q, want a write and no skip", wrote, skippedBy)
+			}
+		})
 	}
 }
 
