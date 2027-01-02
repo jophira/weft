@@ -1,6 +1,26 @@
 package merge
 
-import "github.com/jophira/weft/internal/profile"
+import (
+	"github.com/jophira/weft/internal/frontmatter"
+	"github.com/jophira/weft/internal/profile"
+)
+
+// WholeFile reports whether rel is projected as its last contributor's copy,
+// because concatenating a front-matter file yields one the harness cannot parse.
+func WholeFile(o profile.Overlay, rel string, bodies [][]byte) bool {
+	if o != profile.OverlayMerge {
+		return true
+	}
+	if rel == instructionFile {
+		return false
+	}
+	for _, b := range bodies {
+		if frontmatter.Opens(b) {
+			return true
+		}
+	}
+	return false
+}
 
 // Strategy resolves conflicts when two sources define the same file.
 type Strategy func(base, overlay []byte) ([]byte, error)

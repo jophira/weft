@@ -673,3 +673,87 @@ func TestMergeRoots_keepsExecuteBit(t *testing.T) {
 		}
 	}
 }
+
+// ── Whole-file projection ─────────────────────────────────────────────────────
+
+func wrapped(name, body string) string {
+	return `<!-- weft:source:begin name="` + name + `" -->` + "\n" + strings.TrimRight(body, "\n") +
+		"\n" + `<!-- weft:source:end name="` + name + `" -->` + "\n"
+}
+
+func namedAB(a, b string) []merge.NamedRoot {
+	return []merge.NamedRoot{{Name: "a", Path: a}, {Name: "b", Path: b}}
+}
+
+// A file held by two sources is staged as the winner's exact bytes whenever
+// concatenation would break it, so the harness can still read its front matter.
+func TestMergeRoots_wholeFile(t *testing.T) {
+	fmA := "---\nname: x\ndescription: from a\n---\nbody a\n"
+	fmB := "---\nname: x\ndescription: from b\n---\nbody b\n"
+	plainA, plainB := "plain a\n", "plain b\n"
+	cases := []struct {
+		name string
+		rel  string
+		a, b string
+		// wantMerge overrides the expected bytes under OverlayMerge; "" means b's bytes.
+		wantMerge string
+	}{
+		{name: "skill", rel: "skills/x/SKILL.md", a: fmA, b: fmB},
+		{name: "agent", rel: "agents/a.md", a: fmA, b: fmB},
+		{name: "command", rel: "commands/c.md", a: fmA, b: fmB},
+		{name: "only lower has front matter", rel: "skills/x/SKILL.md", a: fmA, b: plainB},
+		{name: "command without front matter", rel: "commands/c.md", a: plainA, b: plainB,
+			wantMerge: wrapped("a", plainA) + wrapped("b", plainB)},
+		// The staged MCP file is harness.MCPFileName, which is mcp.yaml.
+		{name: "mcp config", rel: "mcp.yaml", a: "servers:\n  a: {}\n", b: "servers:\n  b: {}\n",
+			wantMerge: wrapped("a", "servers:\n  a: {}\n") + wrapped("b", "servers:\n  b: {}\n")},
+	}
+	for _, tc := range cases {
+		for _, overlay := range []profile.Overlay{profile.OverlayCascade, profile.OverlayLastWins, profile.OverlayMerge} {
+			t.Run(tc.name+"/"+string(overlay), func(t *testing.T) {
+				a, b, out := t.TempDir(), t.TempDir(), t.TempDir()
+				writeFile(t, a, tc.rel, tc.a)
+				writeFile(t, b, tc.rel, tc.b)
+				_, attr, err := merge.New(overlay).MergeRoots(namedAB(a, b), out)
+				if err != nil {
+					t.Fatalf("MergeRoots: %v", err)
+				}
+				want := tc.b
+				if overlay == profile.OverlayMerge && tc.wantMerge != "" {
+					want = tc.wantMerge
+				}
+				if got := readFile(t, out, tc.rel); got != want {
+					t.Errorf("staged %s = %q, want %q", tc.rel, got, want)
+				}
+				if got := attr[filepath.FromSlash(tc.rel)]; len(got) != 2 {
+					t.Errorf("attribution[%s] = %v, want both roots", tc.rel, got)
+				}
+			})
+		}
+	}
+}
+
+// Markers wrap copies only when the merge overlay line-merges a file.
+func TestMergeRoots_noMarkersUnlessMerge(t *testing.T) {
+	for _, overlay := range []profile.Overlay{profile.OverlayCascade, profile.OverlayLastWins} {
+		t.Run(string(overlay), func(t *testing.T) {
+			a, b, out := t.TempDir(), t.TempDir(), t.TempDir()
+			writeFile(t, a, "CLAUDE.md", "# A rules\n")
+			writeFile(t, b, "CLAUDE.md", "# B rules\n")
+			writeFile(t, a, "commands/c.md", "plain a\n")
+			writeFile(t, b, "commands/c.md", "plain b\n")
+			writeFile(t, a, "hooks/h.sh", "#!/bin/sh\necho a\n")
+			writeFile(t, b, "hooks/h.sh", "#!/bin/sh\necho b\n")
+
+			written, _, err := merge.New(overlay).MergeRoots(namedAB(a, b), out)
+			if err != nil {
+				t.Fatalf("MergeRoots: %v", err)
+			}
+			for _, rel := range written {
+				if got := readFile(t, out, rel); strings.Contains(got, "weft:source") {
+					t.Errorf("%s carries a marker under %s:\n%s", rel, overlay, got)
+				}
+			}
+		})
+	}
+}

@@ -15,15 +15,10 @@ import (
 	"github.com/jophira/weft/internal/watch"
 )
 
-// writeBackMergedSource handles write-back for target files assembled from multiple
-// sources. The routing strategy depends on the profile's overlay mode:
-//
-//   - OverlayCascade: the target is the last (winning) source's content, so the
-//     edited file is written directly to the last source in sourceNames. No LCS
-//     attribution is performed.
-//   - All other overlays (OverlayMerge, etc.): re-assembles the baseline via
-//     AppendStrategy, diffs it against the edited target, and routes changed line
-//     regions back to their owning source files using LCS attribution.
+// writeBackMergedSource routes an edit of a multi-source target back to its
+// sources. A file merge.WholeFile projects whole goes to the winning (last)
+// source only; a line-merged file is diffed against its appended baseline and
+// each changed line goes to the source that owns it, by LCS attribution.
 //
 // Returns (true, nil) when at least one source was updated.
 // Returns (false, nil) when called for a single-source file or when there is nothing to do.
@@ -49,9 +44,9 @@ func writeBackMergedSourceMap(
 		return false, nil
 	}
 
-	// For cascade overlay the merged target is the last source's content verbatim.
-	// Write the edited target directly to the cascade winner (last source).
-	if p.Overlay == profile.OverlayCascade {
+	// Ahead of the source reads, so a lower source's read error cannot fail a
+	// single-copy overlay.
+	if p.Overlay != profile.OverlayMerge {
 		return writeBackCascadeWinner(c, sourceNames, srcMap)
 	}
 
@@ -71,13 +66,17 @@ func writeBackMergedSourceMap(
 		}
 		bodies[i] = data
 	}
-
-	baseline := rebuildMerged(bodies)
-
 	editedRaw, err := os.ReadFile(filepath.Join(c.Root, c.Rel))
 	if err != nil {
 		return false, fmt.Errorf("reading target %s: %w", c.Rel, err)
 	}
+	// An older weft's appended output opens with a begin marker, so LCS must
+	// split it back per source; a whole-file copy opens with its own bytes.
+	if merge.WholeFile(p.Overlay, c.Rel, bodies) && !bytes.HasPrefix(editedRaw, []byte(attributionBeginPrefix)) {
+		return writeBackCascadeWinner(c, sourceNames, srcMap)
+	}
+
+	baseline := rebuildMerged(bodies)
 	edited := normalizeForSource(editedRaw)
 	if bytes.Equal(baseline, edited) {
 		return false, nil

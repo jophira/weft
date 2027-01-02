@@ -19,6 +19,8 @@ import (
 	"strings"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/jophira/weft/internal/frontmatter"
 )
 
 // FrontMatter is the YAML metadata block at the top of a rule file. It is the
@@ -84,7 +86,7 @@ func ParseRule(path string) (Rule, error) {
 func splitFrontMatter(data []byte) (yamlPart, body string) {
 	text := string(data)
 	lines := strings.Split(text, "\n")
-	if len(lines) == 0 || strings.TrimRight(lines[0], "\r") != frontMatterDelimiter {
+	if !frontmatter.Opens(data) {
 		return "", text
 	}
 	for i := 1; i < len(lines); i++ {

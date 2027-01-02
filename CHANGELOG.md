@@ -9,6 +9,13 @@ from, so keep entries written for someone deciding whether to upgrade.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A skill held by two sources keeps its description** (#350). The winning
+  source's copy is now projected whole, without source markers above its front
+  matter, and `weft profile inspect` names the winner. The same goes for agents
+  and commands that start with front matter.
+
 ## [0.4.0] - 2027-01-02
 
 A long `CLAUDE.md` no longer keeps your shared rules from reaching Claude Code,

@@ -97,6 +97,48 @@ func TestInspect_merge_noWinner(t *testing.T) {
 	}
 }
 
+// Inspect must agree with MergeRoots: a whole-file entry names the last root.
+func TestInspect_wholeFileNamesWinner(t *testing.T) {
+	fm := "---\nname: x\n---\nbody\n"
+	cases := []struct {
+		name       string
+		overlay    profile.Overlay
+		rel        string
+		a, b       string
+		wantWinner bool
+	}{
+		{"merge skill with front matter", profile.OverlayMerge, "skills/x/SKILL.md", fm, fm, true},
+		{"merge only lower has front matter", profile.OverlayMerge, "agents/a.md", fm, "plain\n", true},
+		{"merge command without front matter", profile.OverlayMerge, "commands/c.md", "a\n", "b\n", false},
+		{"merge instruction with front matter", profile.OverlayMerge, "CLAUDE.md", fm, fm, false},
+		{"cascade skill", profile.OverlayCascade, "skills/x/SKILL.md", fm, fm, true},
+		{"last-wins skill", profile.OverlayLastWins, "skills/x/SKILL.md", fm, fm, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			a, b := t.TempDir(), t.TempDir()
+			writeFile(t, a, tc.rel, tc.a)
+			writeFile(t, b, tc.rel, tc.b)
+
+			report, err := merge.New(tc.overlay).Inspect([]string{a, b})
+			if err != nil {
+				t.Fatalf("Inspect: %v", err)
+			}
+			conflicts := report.Conflicts()
+			if len(conflicts) != 1 {
+				t.Fatalf("conflicts = %d, want 1", len(conflicts))
+			}
+			want := ""
+			if tc.wantWinner {
+				want = b
+			}
+			if got := conflicts[0].WinnerRoot; got != want {
+				t.Errorf("winner = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
 // ── Unique files classified correctly ────────────────────────────────────────
 
 func TestInspect_uniqueFiles(t *testing.T) {
