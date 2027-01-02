@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jophira/weft/internal/advice"
 	"github.com/jophira/weft/internal/anchor"
 	"github.com/jophira/weft/internal/manifest"
 )
@@ -108,13 +109,61 @@ func TestProjectSettings(t *testing.T) {
 		}
 	})
 
+	t.Run("a source that no longer has the file leaves the live one alone", func(t *testing.T) {
+		live, ctx, out := settingsEnv(t)
+		bus := advice.New(advice.Options{})
+		advice.SetDefault(bus)
+		t.Cleanup(func() { advice.SetDefault(advice.New(advice.Options{})) })
+		s := []SettingsSource{src("a", `{"hooks":{"x":1},"permissions":{"deny":["y"]}}`)}
+		if err := ProjectSettings(cc, s, ctx); err != nil {
+			t.Fatal(err)
+		}
+		before, _ := os.ReadFile(live)
+		out.Reset()
+		if err := ProjectSettings(cc, nil, ctx); err != nil {
+			t.Fatal(err)
+		}
+		if after, _ := os.ReadFile(live); !bytes.Equal(before, after) {
+			t.Errorf("live file changed: %s", after)
+		}
+		if !strings.Contains(out.String(), "no longer managed") {
+			t.Errorf("no warning in the apply log: %q", out)
+		}
+		var hints bytes.Buffer
+		bus.Emit(&hints)
+		if !strings.Contains(hints.String(), advice.CodeSettingsReleased) {
+			t.Errorf("no advice for the watcher's quiet apply: %q", hints.String())
+		}
+		m, err := manifest.Load(ctx.CfgDir, cc.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, owned := m.Files[settingsManifestKey(live)]; owned || len(m.Settings) != 0 || len(m.SettingsValues) != 0 {
+			t.Errorf("ownership left behind: files=%v settings=%v", m.Files, m.Settings)
+		}
+		out.Reset()
+		if err := ProjectSettings(cc, nil, ctx); err != nil || out.Len() != 0 {
+			t.Errorf("warned again on the next apply: err=%v %q", err, out)
+		}
+		// The file turns up at its new place: weft manages it again.
+		if err := ProjectSettings(cc, s, ctx); err != nil {
+			t.Fatal(err)
+		}
+		if m, _ = manifest.Load(ctx.CfgDir, cc.Name()); m.Settings[live]["hooks"] != "a" {
+			t.Errorf("not managed again: %v", m.Settings)
+		}
+	})
+
 	t.Run("dropping every owned key releases the file", func(t *testing.T) {
 		live, ctx, _ := settingsEnv(t)
 		if err := ProjectSettings(cc, []SettingsSource{src("a", `{"x":1}`)}, ctx); err != nil {
 			t.Fatal(err)
 		}
-		if err := ProjectSettings(cc, nil, ctx); err != nil {
+		if err := ProjectSettings(cc, []SettingsSource{src("a", `{}`)}, ctx); err != nil {
 			t.Fatal(err)
+		}
+		if doc := readDoc(t, live); len(doc) != 0 {
+			t.Errorf("owned key kept although the source dropped it: %s", doc)
 		}
 		m, err := manifest.Load(ctx.CfgDir, cc.Name())
 		if err != nil {

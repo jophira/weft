@@ -23,6 +23,11 @@ from, so keep entries written for someone deciding whether to upgrade.
   longer recreates the removed source's folder or writes edits into it, and
   `weft source rename` onto a name a profile already lists no longer lists it
   twice.
+- **A moved `settings.json` no longer empties the live one** (#353). When no
+  source in the profile has the file any more, weft leaves
+  `~/.claude/settings.json` as it is, stops managing it and warns. It used to
+  delete every key it had written. After a switch to a profile without
+  settings, remove the old hooks and permissions by hand.
 
 ### Security
 
