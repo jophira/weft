@@ -14,6 +14,7 @@ import (
 	"github.com/jophira/weft/internal/advice"
 	"github.com/jophira/weft/internal/harness"
 	"github.com/jophira/weft/internal/instruction"
+	"github.com/jophira/weft/internal/locate"
 	"github.com/jophira/weft/internal/project"
 )
 
@@ -62,7 +63,27 @@ func allowProjectWrite(t *testing.T, name string) {
 	t.Cleanup(func() { viper.Set(projectWriteKey, map[string]any{}) })
 }
 
+// isolateHomeT points harness paths at a fresh home and returns it, so a sync
+// never reads the developer's real ~/.claude.
+func isolateHomeT(t *testing.T) string {
+	t.Helper()
+	home := t.TempDir()
+	locate.SetHarnessHome(home)
+	t.Cleanup(func() { locate.SetHarnessHome("") })
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	return home
+}
+
+// syncT isolates the harness home, then syncs.
 func syncT(t *testing.T, root string, names ...string) []project.Delivered {
+	t.Helper()
+	isolateHomeT(t)
+	return syncInT(t, root, names...)
+}
+
+// syncInT syncs against whatever harness home is already set, for tests that
+// write into it first.
+func syncInT(t *testing.T, root string, names ...string) []project.Delivered {
 	t.Helper()
 	viper.Set("active_profile", "") // no rules bundle: the repo's own files are the input
 	delivered, err := syncProject(root, harnessesT(t, names...), &bytes.Buffer{})
@@ -93,6 +114,36 @@ func excludeOf(t *testing.T, root string) string {
 func statusOf(t *testing.T, root string) string {
 	t.Helper()
 	return gitT(t, root, "status", "--porcelain", "-uall")
+}
+
+func TestSyncProject_skipsHookWhenUserSettingsRunResolver(t *testing.T) {
+	root := gitRepoT(t)
+	home := isolateHomeT(t)
+	userSettings := filepath.Join(home, ".claude", "settings.json")
+	writeFileT(t, userSettings, `{"hooks":{"SessionStart":[{"matcher":"startup|resume|clear|compact","hooks":[{"type":"command","command":"weft rules resolve"}]}]}}`)
+
+	ds := syncInT(t, root, "claude-code")
+
+	d := deliveredTo(ds, "claude-code")
+	if d == nil {
+		t.Fatal("claude-code has no delivery entry")
+	}
+	if d.Skipped != userSettings {
+		t.Errorf("Skipped = %q, want %q", d.Skipped, userSettings)
+	}
+	if _, err := os.Stat(filepath.Join(root, ".claude", "settings.local.json")); !os.IsNotExist(err) {
+		t.Errorf("settings.local.json exists (stat err %v), want none", err)
+	}
+}
+
+func TestReportDelivery_namesSkippedHook(t *testing.T) {
+	var out bytes.Buffer
+	reportDelivery(&out, t.TempDir(), []project.Delivered{{
+		Harness: "claude-code", How: "hook", Path: ".claude/settings.local.json", Skipped: "/x/settings.json",
+	}}, nil)
+	if !strings.Contains(out.String(), "skipped: resolver already in") {
+		t.Errorf("report = %q, want the skip reason", out.String())
+	}
 }
 
 func TestSyncProject_createdImportTargetIsExcluded(t *testing.T) {

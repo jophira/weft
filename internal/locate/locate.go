@@ -125,13 +125,7 @@ func XDGRel(rel ...string) Candidate {
 func XDGDataRel(rel ...string) Candidate {
 	return Candidate{
 		Path: func(home, _ string) string {
-			// An override replaces the data root outright, ignoring the real
-			// XDG_DATA_HOME: honouring it would send an XDG-following harness back
-			// to the real tree and leave the isolation half-applied.
-			if harnessHome != "" {
-				return filepath.Join(append([]string{harnessHome, ".local", "share"}, rel...)...)
-			}
-			base := os.Getenv("XDG_DATA_HOME")
+			base := EnvUnlessIsolated("XDG_DATA_HOME")
 			if base == "" {
 				if home == "" {
 					return ""
@@ -174,15 +168,20 @@ func HarnessHome() string {
 	return home
 }
 
+// EnvUnlessIsolated returns the value of the environment variable name, or "" while a
+// harness-home override is active. Honouring a real path variable under an
+// override would send the harness back to the real tree and leave the isolation
+// half-applied, which is worse than not isolating because it looks contained.
+func EnvUnlessIsolated(name string) string {
+	if harnessHome != "" {
+		return ""
+	}
+	return os.Getenv(name)
+}
+
 func homeDirs() (home, xdg string) {
 	home = HarnessHome()
-	// With an override in play the real XDG_CONFIG_HOME is ignored on purpose.
-	// Honouring it would send an XDG-following harness (opencode, goose) back to
-	// the real config root and leave the isolation half-applied, which is worse
-	// than not isolating at all because it looks contained and is not.
-	if harnessHome == "" {
-		xdg = os.Getenv("XDG_CONFIG_HOME")
-	}
+	xdg = EnvUnlessIsolated("XDG_CONFIG_HOME")
 	if xdg == "" {
 		xdg = filepath.Join(home, ".config")
 	}

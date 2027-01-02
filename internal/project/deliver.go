@@ -27,6 +27,9 @@ type Delivered struct {
 	// TrackedByGit is true when the written file is one git normally tracks, so
 	// callers can warn about a diff the user will see.
 	TrackedByGit bool
+	// Skipped is the user-level file already running the resolver, when the hook
+	// was skipped.
+	Skipped string
 }
 
 // DeliverHook adds a session-start hook running the resolver to a project
@@ -39,7 +42,10 @@ type Delivered struct {
 // The file is merged, never replaced: it belongs to the user and may hold
 // permissions, environment and other hooks. Only weft's own entry is added, and
 // only when an equivalent one is absent.
-func DeliverHook(root, relPath string) (bool, error) {
+//
+// When one of userSettings already runs the resolver, nothing is written and
+// skippedBy names that file, so a session does not run the resolver twice.
+func DeliverHook(root, relPath string, userSettings []string) (wrote bool, skippedBy string, err error) {
 	path := filepath.Join(root, filepath.FromSlash(relPath))
 
 	doc := map[string]any{}
@@ -48,36 +54,58 @@ func DeliverHook(root, relPath string) (bool, error) {
 	case err == nil:
 		if strings.TrimSpace(string(data)) != "" {
 			if jsonErr := json.Unmarshal(data, &doc); jsonErr != nil {
-				// Refuse rather than overwrite. The file is the user's, and a
-				// parse failure here is far more likely to be their edit in
-				// progress than a weft bug.
-				return false, fmt.Errorf("project: %s is not valid JSON, leaving it alone: %w", path, jsonErr)
+				// Refuse to overwrite: the file is the user's, and a parse
+				// failure is far more likely their edit in progress than a weft bug.
+				return false, "", fmt.Errorf("project: %s is not valid JSON, leaving it alone: %w", path, jsonErr)
 			}
 		}
 	case !os.IsNotExist(err):
-		return false, fmt.Errorf("project: reading %s: %w", path, err)
+		return false, "", fmt.Errorf("project: reading %s: %w", path, err)
 	}
 
 	if hookPresent(doc) {
-		return false, nil
+		return false, "", nil
+	}
+	if by := userHookFile(userSettings); by != "" {
+		return false, by, nil
 	}
 	addHook(doc)
 
 	out, err := json.MarshalIndent(doc, "", "  ")
 	if err != nil {
-		return false, fmt.Errorf("project: rendering %s: %w", path, err)
+		return false, "", fmt.Errorf("project: rendering %s: %w", path, err)
 	}
 	if mkErr := os.MkdirAll(filepath.Dir(path), 0o755); mkErr != nil {
-		return false, fmt.Errorf("project: creating dir for %s: %w", path, mkErr)
+		return false, "", fmt.Errorf("project: creating dir for %s: %w", path, mkErr)
 	}
 	if wErr := os.WriteFile(path, append(out, '\n'), 0o644); wErr != nil { //nolint:gosec // settings files are user-readable by design
-		return false, fmt.Errorf("project: writing %s: %w", path, wErr)
+		return false, "", fmt.Errorf("project: writing %s: %w", path, wErr)
 	}
-	return true, nil
+	return true, "", nil
+}
+
+// userHookFile returns the first of paths whose hooks run the resolver, or "".
+// Errors are ignored: a missing or half-edited user file must fall back to
+// delivering the project hook, never block it.
+func userHookFile(paths []string) string {
+	for _, p := range paths {
+		data, err := os.ReadFile(p) //nolint:gosec // path comes from the harness adapter
+		if err != nil {
+			continue
+		}
+		doc := map[string]any{}
+		if json.Unmarshal(data, &doc) != nil {
+			continue
+		}
+		if hookPresent(doc) {
+			return p
+		}
+	}
+	return ""
 }
 
 // hookPresent reports whether a SessionStart hook already runs the resolver.
-// Matching on the command rather than an exact structure means a user who wired
+// Matching on the command alone, ignoring structure, means a user who wired
 // the hook themselves, or wrapped it in a shim, is not given a duplicate.
 func hookPresent(doc map[string]any) bool {
 	return strings.Contains(marshalLoose(doc["hooks"]), HookCommand)

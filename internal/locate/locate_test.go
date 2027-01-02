@@ -62,6 +62,25 @@ func TestXDGDataRel_honoursEnv(t *testing.T) {
 	}
 }
 
+// TestXDGDataRel_ignoresEnvWhenIsolated pins that a harness-home override hides
+// a real $XDG_DATA_HOME, so isolation cannot leak back to the real data tree.
+func TestXDGDataRel_ignoresEnvWhenIsolated(t *testing.T) {
+	home := t.TempDir()
+	locate.SetHarnessHome(home)
+	t.Cleanup(func() { locate.SetHarnessHome("") })
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+
+	got := locate.XDGDataRel("x").Path(home, "")
+	want := filepath.Join(home, ".local", "share", "x")
+	if got != want {
+		t.Errorf("XDGDataRel.Path = %q, want %q", got, want)
+	}
+	if v := locate.EnvUnlessIsolated("XDG_CONFIG_HOME"); v != "" {
+		t.Errorf("EnvUnlessIsolated(XDG_CONFIG_HOME) = %q, want empty", v)
+	}
+}
+
 // ── Tilde ─────────────────────────────────────────────────────────────────────
 
 func TestTilde_replacesHome(t *testing.T) {

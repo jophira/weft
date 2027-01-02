@@ -14,6 +14,7 @@ import (
 
 	"github.com/jophira/weft/internal/advice"
 	"github.com/jophira/weft/internal/harness"
+	"github.com/jophira/weft/internal/locate"
 	"github.com/jophira/weft/internal/project"
 	"github.com/jophira/weft/internal/rules"
 )
@@ -88,11 +89,19 @@ func syncProject(root string, harnesses []harness.Harness, out io.Writer) ([]pro
 func deliverTo(root, name string, spec harness.ProjectSpec, written []project.WrittenPart) (*project.Delivered, error) {
 	switch spec.Delivery {
 	case harness.ProjectHook:
-		wrote, err := project.DeliverHook(root, spec.Path)
+		wrote, skippedBy, err := project.DeliverHook(root, spec.Path, spec.UserSettings)
 		if err != nil {
 			return nil, err
 		}
-		return &project.Delivered{Harness: name, How: spec.Delivery.String(), Path: spec.Path, Wrote: wrote}, nil
+		if skippedBy != "" {
+			// The watcher never calls reportDelivery, so the log carries the skip.
+			slog.Info("project.sync.skipped",
+				slog.String("harness", name),
+				slog.String("path", spec.Path),
+				slog.String("reason", skippedBy))
+		}
+		return &project.Delivered{Harness: name, How: spec.Delivery.String(),
+			Path: spec.Path, Wrote: wrote, Skipped: skippedBy}, nil
 
 	case harness.ProjectImport:
 		paths := project.ImportPathsFor(written, spec.Inputs)
@@ -301,6 +310,9 @@ func reportDelivery(out io.Writer, root string, delivered []project.Delivered, d
 		note := ""
 		if d.TrackedByGit {
 			note = "  (tracked by git)"
+		}
+		if d.Skipped != "" {
+			note += fmt.Sprintf("  (skipped: resolver already in %s)", locate.Tilde(d.Skipped))
 		}
 		fmt.Fprintf(out, "  %s %-12s %-7s %s%s\n", mark, d.Harness, d.How, d.Path, note)
 	}

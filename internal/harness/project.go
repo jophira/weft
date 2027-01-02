@@ -81,6 +81,9 @@ type ProjectSpec struct {
 	// project-scoped input. Reading is never gated: a tracked file weft will
 	// never write is still a legitimate source of rules for that repository.
 	Inputs []string
+	// UserSettings are absolute paths of user-level settings files; a hook in one
+	// of them makes the project hook redundant.
+	UserSettings []string
 }
 
 // ProjectAware is an optional Harness extension declaring project behaviour.
