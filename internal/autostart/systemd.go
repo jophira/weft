@@ -70,12 +70,16 @@ func (s *systemdService) Enable(o Options) error {
 	})
 }
 
-// activate makes systemd pick up the freshly written unit and start it.
+// activate makes systemd pick up the freshly written unit and start it. It uses
+// restart because enable --now leaves a running watcher on the old binary.
 func (s *systemdService) activate() error {
 	if _, err := s.run("systemctl", "--user", "daemon-reload"); err != nil {
 		return fmt.Errorf("autostart: %w", err)
 	}
-	if _, err := s.run("systemctl", "--user", "enable", "--now", UnitName); err != nil {
+	if _, err := s.run("systemctl", "--user", "enable", UnitName); err != nil {
+		return fmt.Errorf("autostart: %w", err)
+	}
+	if _, err := s.run("systemctl", "--user", "restart", UnitName); err != nil {
 		return fmt.Errorf("autostart: %w", err)
 	}
 	return nil
