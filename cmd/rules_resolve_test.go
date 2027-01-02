@@ -3,11 +3,14 @@ package cmd
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jophira/weft/internal/rules"
 	"github.com/jophira/weft/internal/testutil"
@@ -194,5 +197,157 @@ func TestResolve_withoutHookEnvKeepsClaudeMd(t *testing.T) {
 		"\n<!-- weft:project:begin path=\"GEMINI.md\" -->\nGEMINI_TEXT\n<!-- weft:project:end path=\"GEMINI.md\" -->\n\n"
 	if got != want {
 		t.Errorf("stdout without the hook variable changed:\ngot  %q\nwant %q", got, want)
+	}
+}
+
+// claudeRepo writes a repo holding both Claude Code inputs and a GEMINI.md.
+func claudeRepo(t *testing.T, gemini string) string {
+	t.Helper()
+	repo := t.TempDir()
+	writeFileT(t, filepath.Join(repo, "CLAUDE.md"), "CLAUDE_TEXT\n")
+	writeFileT(t, filepath.Join(repo, ".claude", "CLAUDE.md"), "DOT_CLAUDE_TEXT\n")
+	writeFileT(t, filepath.Join(repo, "GEMINI.md"), gemini)
+	return repo
+}
+
+var oneRule = map[string]string{"one.md": testutil.RuleFile("one", "true", "ONE_RULE")}
+
+func TestResolve_claudeHookOmitsClaudeMd(t *testing.T) {
+	cases := []struct {
+		name       string
+		claudeDir  string
+		wantClaude bool
+	}{
+		{"without the hook variable", "", true},
+		{"as a Claude Code hook", "/x", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			hookWorld(t, oneRule)
+			got := resolveHookT(t, claudeRepo(t, "GEMINI_TEXT\n"), tc.claudeDir, "", false)
+			for _, text := range []string{"CLAUDE_TEXT", "DOT_CLAUDE_TEXT"} {
+				if strings.Contains(got, text) != tc.wantClaude {
+					t.Errorf("contains %q = %v, want %v:\n%s", text, !tc.wantClaude, tc.wantClaude, got)
+				}
+			}
+		})
+	}
+}
+
+func TestResolve_claudeHookKeepsOtherInputs(t *testing.T) {
+	hookWorld(t, oneRule)
+	got := resolveHookT(t, claudeRepo(t, "GEMINI_TEXT\n"), "/x", "", false)
+	if !strings.Contains(got, "GEMINI_TEXT") {
+		t.Errorf("hook output dropped GEMINI.md:\n%s", got)
+	}
+}
+
+func TestResolve_geminiHookKeepsClaudeMd(t *testing.T) {
+	hookWorld(t, oneRule)
+	got := resolveHookT(t, claudeRepo(t, strings.Repeat("g", 12000)), "/x", "/x", false)
+	if !strings.Contains(got, "CLAUDE_TEXT") {
+		t.Errorf("a Gemini hook lost CLAUDE.md:\n%.300s", got)
+	}
+	if strings.HasPrefix(got, "weft:") {
+		t.Errorf("a Gemini hook got the Claude Code size warning:\n%.300s", got)
+	}
+}
+
+func TestResolve_hookOverLimitWarnsFirstLine(t *testing.T) {
+	hookWorld(t, map[string]string{
+		"big.md":   testutil.RuleFile("big", "true", strings.Repeat("a", 3000)),
+		"small.md": testutil.RuleFile("small", "true", strings.Repeat("b", 1000)),
+	})
+	repo := t.TempDir()
+	writeFileT(t, filepath.Join(repo, "GEMINI.md"), strings.Repeat("g", 12000))
+
+	got := resolveHookT(t, repo, "/x", "", false)
+	first, rest, _ := strings.Cut(got, "\n")
+	if !strings.HasPrefix(first, "weft: hook output is ") {
+		t.Fatalf("line 1 is not the warning: %.200q", first)
+	}
+	for _, want := range []string{
+		fmt.Sprintf("%d characters", outputUnits(rest)),
+		"10,000",
+		"Largest: GEMINI.md (12000), pers/big (3000), pers/small (1000)",
+	} {
+		if !strings.Contains(first, want) {
+			t.Errorf("warning %q lacks %q", first, want)
+		}
+	}
+}
+
+// bundlePart drops the warning line, if there is one.
+func bundlePart(out string) string {
+	if strings.HasPrefix(out, "weft:") {
+		_, rest, _ := strings.Cut(out, "\n")
+		return rest
+	}
+	return out
+}
+
+func TestResolve_exactlyLimitNoWarning(t *testing.T) {
+	hookWorld(t, nil)
+	repo := t.TempDir()
+	gemini := filepath.Join(repo, "GEMINI.md")
+	writeFileT(t, gemini, "é")
+	// The wrapper is everything printed around the body: header, markers and
+	// the trailing newline.
+	w := outputUnits(resolveHookT(t, repo, "/x", "", false)) - 1
+
+	cases := []struct {
+		name  string
+		body  string
+		emoji bool
+		warn  bool
+	}{
+		{"10,000 units", strings.Repeat("é", 10000-w), false, false},
+		{"10,001 units", strings.Repeat("é", 10001-w), false, true},
+		{"emoji", strings.Repeat("é", 10000-w-1) + "😀", true, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			writeFileT(t, gemini, tc.body)
+			got := resolveHookT(t, repo, "/x", "", false)
+			if tc.emoji {
+				stdout := bundlePart(got)
+				if n := utf8.RuneCountInString(stdout); n != 10000 {
+					t.Fatalf("emoji fixture is %d runes, want 10000", n)
+				}
+				if n := outputUnits(stdout); n != 10001 {
+					t.Fatalf("emoji fixture is %d units, want 10001", n)
+				}
+			}
+			if warned := strings.HasPrefix(got, "weft: hook output is "); warned != tc.warn {
+				t.Errorf("warned = %v, want %v; line 1: %.120q", warned, tc.warn, got)
+			}
+		})
+	}
+}
+
+var generatedAt = regexp.MustCompile(`"generated_at": "[^"]*"`)
+
+func TestResolve_manifestUnchangedUnderHook(t *testing.T) {
+	hookWorld(t, oneRule)
+	repo := claudeRepo(t, strings.Repeat("g", 12000))
+
+	hook := resolveHookT(t, repo, "/x", "", true)
+	plain := resolveHookT(t, repo, "", "", true)
+	if !json.Valid([]byte(hook)) {
+		t.Fatalf("manifest under the hook is not JSON:\n%s", hook)
+	}
+	if strings.HasPrefix(hook, "weft:") {
+		t.Errorf("manifest under the hook starts with a warning")
+	}
+	if a, b := generatedAt.ReplaceAllString(hook, ""), generatedAt.ReplaceAllString(plain, ""); a != b {
+		t.Errorf("manifest differs under the hook:\nhook  %s\nplain %s", a, b)
+	}
+}
+
+func TestRulesResolveHelp_describesHookBehaviour(t *testing.T) {
+	for _, want := range []string{"CLAUDE_PROJECT_DIR", "10,000"} {
+		if !strings.Contains(rulesResolveCmd.Long, want) {
+			t.Errorf("resolve --help lacks %q", want)
+		}
 	}
 }

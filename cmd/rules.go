@@ -7,8 +7,10 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
+	"unicode/utf16"
 
 	"github.com/spf13/cobra"
 
@@ -58,6 +60,12 @@ With no arguments at all, "weft rules resolve" inspects the current directory
 using the active profile and writes the bundle to stdout — the form a session
 hook invokes.
 
+With CLAUDE_PROJECT_DIR set and GEMINI_PROJECT_DIR unset, the command runs as a
+Claude Code hook: it leaves out CLAUDE.md and .claude/CLAUDE.md, which Claude
+Code loads itself. If the output is still over Claude Code's 10,000-character
+hook limit, the first line is a "weft:" warning naming the largest parts, and
+the exit code stays 0.
+
 Examples:
   weft rules resolve
   weft rules resolve . --rules-root ~/weft-sources/ai-rules-personal-tech/dev
@@ -93,12 +101,20 @@ Examples:
 		logResolve(repoAbs, profileName, ress, time.Since(resolveStart))
 
 		out := cmd.OutOrStdout()
+		claudeHook := inClaudeCodeHook()
 		if rulesShowManife {
 			if err := printResolveManifest(out, ress, repoAbs, profileName); err != nil {
 				return err
 			}
 		} else {
-			fmt.Fprintln(out, hookOutput(repoAbs, ress, rulesNoWork, rulesNoProject, os.Stderr))
+			bundle, sizes := hookOutput(repoAbs, ress, rulesNoWork, rulesNoProject, claudeHook, os.Stderr)
+			// The warning goes first because Claude Code shows only the opening
+			// of an oversize hook output; the exit code stays 0 so the preview
+			// is not lost as well.
+			if total := outputUnits(bundle + "\n"); claudeHook && total > claudeHookOutputLimit {
+				fmt.Fprintln(out, hookSizeWarning(total, sizes))
+			}
+			fmt.Fprintln(out, bundle)
 		}
 
 		// Persistence is opt-in and best-effort: it must never corrupt the
@@ -112,9 +128,36 @@ Examples:
 	},
 }
 
+// claudeHookOutputLimit is the size, in characters, above which Claude Code
+// persists a hook's output to a file and shows the model only a short preview.
+const (
+	claudeHookOutputLimit     = 10000
+	claudeHookOutputLimitText = "10,000"
+)
+
+type labelSize struct {
+	Label string
+	Units int
+}
+
 // hookOutput writes errors on the optional parts to errOut, since a hook must
 // never lose its output over them.
-func hookOutput(repoAbs string, ress []sourceResolution, noWork, noProject bool, errOut io.Writer) string {
+func hookOutput(repoAbs string, ress []sourceResolution, noWork, noProject, claudeHook bool, errOut io.Writer) (string, []labelSize) {
+	var sizes []labelSize
+	for _, r := range ress {
+		for _, lr := range r.Res.Loaded {
+			body := strings.Trim(lr.Body, "\n")
+			if body == "" {
+				continue
+			}
+			label := lr.Label
+			if r.Source != "" {
+				label = r.Source + "/" + lr.Label
+			}
+			sizes = append(sizes, labelSize{Label: label, Units: outputUnits(body)})
+		}
+	}
+
 	bundle := layerBundles(ress)
 	// The work-plane knowledge base is more specific than any source rule, so
 	// it comes after them.
@@ -126,22 +169,63 @@ func hookOutput(repoAbs string, ress []sourceResolution, noWork, noProject bool,
 				bundle += "\n\n"
 			}
 			bundle += wb
+			sizes = append(sizes, labelSize{Label: "work-plane kb", Units: outputUnits(wb)})
 		}
 	}
 	// The repository's own instruction files come last, so a rule written in
 	// the repo beats a general one, and a rule in CLAUDE.md reaches every
 	// hook-delivered harness working in the repository.
 	if !noProject {
-		if pb, pErr := projectInputBundle(repoAbs); pErr != nil {
+		if pb, inputs, pErr := projectInputBundle(repoAbs, claudeHook); pErr != nil {
 			fmt.Fprintf(errOut, "weft: project instructions skipped: %v\n", pErr)
 		} else if pb != "" {
 			if bundle != "" {
 				bundle += "\n\n"
 			}
 			bundle += pb
+			for _, in := range inputs {
+				sizes = append(sizes, labelSize{Label: in.Rel, Units: outputUnits(in.Content)})
+			}
 		}
 	}
-	return bundle
+	return bundle, sizes
+}
+
+// outputUnits counts UTF-16 units, as JavaScript String.length does in Claude
+// Code, and is never below the rune count, so the warning errs early.
+func outputUnits(s string) int {
+	return len(utf16.Encode([]rune(s)))
+}
+
+// inClaudeCodeHook uses os.Getenv since a harness-home override must not hide
+// the caller's variables, and excludes Gemini CLI, which may export
+// CLAUDE_PROJECT_DIR to its own hooks as an alias.
+func inClaudeCodeHook() bool {
+	return os.Getenv("CLAUDE_PROJECT_DIR") != "" && os.Getenv("GEMINI_PROJECT_DIR") == ""
+}
+
+// topLabels breaks ties by label so the warning is stable between runs.
+func topLabels(sizes []labelSize, n int) string {
+	sorted := slices.Clone(sizes)
+	slices.SortFunc(sorted, func(a, b labelSize) int {
+		if a.Units != b.Units {
+			return b.Units - a.Units
+		}
+		return strings.Compare(a.Label, b.Label)
+	})
+	if len(sorted) > n {
+		sorted = sorted[:n]
+	}
+	parts := make([]string, 0, len(sorted))
+	for _, s := range sorted {
+		parts = append(parts, fmt.Sprintf("%s (%d)", s.Label, s.Units))
+	}
+	return strings.Join(parts, ", ")
+}
+
+func hookSizeWarning(total int, sizes []labelSize) string {
+	return fmt.Sprintf("weft: hook output is %d characters, over Claude Code's %s limit, so only a preview loads. Largest: %s",
+		total, claudeHookOutputLimitText, topLabels(sizes, 3))
 }
 
 // logResolve records one resolve to the event log.

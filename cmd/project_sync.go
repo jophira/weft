@@ -252,23 +252,23 @@ func projectRuleBundle(root string) (string, error) {
 	return layerBundles(ress), nil
 }
 
-// projectInputBundle renders the repository's own instruction files as a
-// bundle section, for the resolver's stdout.
-//
-// Returns empty when the repository has none, which is a normal state and not
-// an error: the resolver is a total function and a hook must never fail over
-// the absence of an optional input.
-func projectInputBundle(root string) (string, error) {
+// projectInputBundle returns empty with no error for a repository without
+// instruction files, since a hook must never fail over an optional input.
+func projectInputBundle(root string, skipClaude bool) (string, []project.Input, error) {
 	detected := detectedHarnesses()
 	if len(detected) == 0 {
-		return "", nil
+		return "", nil, nil
 	}
-	inputs, err := project.ReadInputs(root, harness.ProjectInputs(detected), deliveryPreambles(detected))
+	readFrom := detected
+	if skipClaude {
+		readFrom = withoutClaude(detected)
+	}
+	inputs, err := project.ReadInputs(root, harness.ProjectInputs(readFrom), deliveryPreambles(detected))
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	if len(inputs) == 0 {
-		return "", nil
+		return "", nil, nil
 	}
 	var b strings.Builder
 	b.WriteString("# Project instructions\n")
@@ -278,7 +278,19 @@ func projectInputBundle(root string) (string, error) {
 		b.WriteString(in.Content)
 		fmt.Fprintf(&b, "\n<!-- weft:project:end path=%q -->\n", in.Rel)
 	}
-	return b.String(), nil
+	return b.String(), inputs, nil
+}
+
+// withoutClaude filters by harness, so a path another harness also declares
+// stays in.
+func withoutClaude(harnesses []harness.Harness) []harness.Harness {
+	var out []harness.Harness
+	for _, h := range harnesses {
+		if _, isClaude := h.(*harness.ClaudeCode); !isClaude {
+			out = append(out, h)
+		}
+	}
+	return out
 }
 
 // detectedHarnesses returns the installed harnesses, which is the set project

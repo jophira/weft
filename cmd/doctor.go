@@ -15,6 +15,7 @@ import (
 	"github.com/jophira/weft/internal/locate"
 	"github.com/jophira/weft/internal/pathlint"
 	"github.com/jophira/weft/internal/project"
+	"github.com/jophira/weft/internal/rules"
 	"github.com/spf13/cobra"
 )
 
@@ -37,6 +38,7 @@ before it excluded them from git and that hold nothing but its own block.`,
 		// which people paste into public issues, and a list of paths inside
 		// their private repositories does not belong there.
 		orphans := reportProjectOrphans(os.Stdout)
+		reportHookOutputSize(os.Stdout)
 		if !doctorFix {
 			return nil
 		}
@@ -191,6 +193,35 @@ func trackedExcludedFiles(roots []string, harnesses []harness.Harness) []string 
 		}
 	}
 	return out
+}
+
+// reportHookOutputSize measures the working directory as it is, since that is
+// what the hook resolves.
+func reportHookOutputSize(w io.Writer) {
+	cwd, err := os.Getwd()
+	if err != nil {
+		return
+	}
+	if _, inRepo := project.FindRoot(cwd); !inRepo {
+		return
+	}
+	if !slices.ContainsFunc(detectedHarnesses(), func(h harness.Harness) bool {
+		_, isClaude := h.(*harness.ClaudeCode)
+		return isClaude
+	}) {
+		return
+	}
+	var ress []sourceResolution
+	if roots, _, rootErr := resolveRootSpecs(); rootErr == nil {
+		if ress, err = resolveAcrossRoots(cwd, roots, rules.CacheOptions{}); err != nil {
+			ress = nil
+		}
+	}
+	bundle, sizes := hookOutput(cwd, ress, false, false, true, io.Discard)
+	if total := outputUnits(bundle + "\n"); total > claudeHookOutputLimit {
+		fmt.Fprintf(w, "\nClaude Code hook output:\n  ✗ %d characters, over the %s limit. Largest: %s\n",
+			total, claudeHookOutputLimitText, topLabels(sizes, 3))
+	}
 }
 
 // reportProjectOrphans lists project files weft left untracked in registered
