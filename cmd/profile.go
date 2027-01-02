@@ -1141,6 +1141,19 @@ func runWatchLoop(name string, p *profile.Profile, roots []string, srcs []source
 	}
 }
 
+// reapplyFromDisk re-reads the profile and the registry before applying, so a
+// source removed since the watcher started is neither applied nor scaffolded.
+func reapplyFromDisk(name, cfgDir string) (*profile.Profile, []string, []source.Source, error) {
+	p, roots, srcs, err := resolveProfileRoots(name)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	if err := mergeAndApply(p, roots, srcs, cfgDir, true); err != nil {
+		return nil, nil, nil, err
+	}
+	return p, roots, srcs, nil
+}
+
 // startProfileWatchers wires up the source watcher and the per-target write-back
 // watchers for one active profile, returning a single stop function that shuts
 // all of them down. On a hot-swap the caller stops the previous set and starts a
@@ -1166,7 +1179,10 @@ func startProfileWatchers(p *profile.Profile, roots []string, srcs []source.Sour
 		// itself. Without this the throttled hints would queue up and only reach
 		// the terminal when the user finally stopped the watcher.
 		defer advice.Emit(os.Stderr)
-		if applyErr := mergeAndApply(p, roots, srcs, cfgDir, true); applyErr != nil {
+		// Fresh locals on purpose: the captured p/roots/srcs go stale once a source
+		// is removed, and runWatchLoop still needs the originals to revert a hot-swap.
+		fp, froots, _, applyErr := reapplyFromDisk(p.Name, cfgDir)
+		if applyErr != nil {
 			fmt.Fprintf(os.Stderr, "[weft] error: %v\n", applyErr)
 			slog.Error("watch.reapply", slog.String("trigger", "source"),
 				slog.Duration("duration", time.Since(reapplyStart)),
@@ -1186,20 +1202,20 @@ func startProfileWatchers(p *profile.Profile, roots []string, srcs []source.Sour
 		// unwatched until the scope is recomputed (#230). Rebuilding here is
 		// cheap: it only tears a watcher down when its directory set actually
 		// changed, which is rare.
-		if rebuildErr := targets.rebuild(p, srcs, cfgDir, &guard); rebuildErr != nil {
+		if rebuildErr := targets.rebuild(fp, cfgDir, &guard); rebuildErr != nil {
 			fmt.Fprintf(os.Stderr, "[weft] error: %v\n", rebuildErr)
 			slog.Error("rebuilding target watchers after apply", slog.Any("error", rebuildErr))
 		}
 		// Keep each tree's signals.yaml current so the resolver hook never pays
 		// the rebuild. Optimization-only and best-effort.
-		prewarmRulesCaches(roots)
+		prewarmRulesCaches(froots)
 	})
 	if err != nil {
 		return nil, fmt.Errorf("starting source watcher: %w", err)
 	}
 
 	// Target watchers: watch each configured target directory for external edits.
-	if watchErr := targets.rebuild(p, srcs, cfgDir, &guard); watchErr != nil {
+	if watchErr := targets.rebuild(p, cfgDir, &guard); watchErr != nil {
 		stopSrc()
 		return nil, watchErr
 	}
@@ -1236,7 +1252,7 @@ type targetWatcherSet struct {
 // Only the affected targets are torn down. A profile applying to several
 // harnesses usually gains a directory in one of them, and restarting the rest
 // would drop events during the gap for no reason.
-func (ts *targetWatcherSet) rebuild(p *profile.Profile, srcs []source.Source, cfgDir string, guard *watch.ApplyGuard) error {
+func (ts *targetWatcherSet) rebuild(p *profile.Profile, cfgDir string, guard *watch.ApplyGuard) error {
 	ts.mu.Lock()
 	defer ts.mu.Unlock()
 
@@ -1262,7 +1278,7 @@ func (ts *targetWatcherSet) rebuild(p *profile.Profile, srcs []source.Source, cf
 			slog.Info("rebuilding target watcher after scope change",
 				slog.String("target", tgt), slog.Int("dirs", len(scope.Dirs)))
 		}
-		stopTgt, watchErr := startTargetWatcher(tgt, scope, p, srcs, cfgDir, guard)
+		stopTgt, watchErr := startTargetWatcher(tgt, scope, p.Name, cfgDir, guard)
 		if watchErr != nil {
 			ts.stopAllLocked()
 			return watchErr
@@ -1301,8 +1317,7 @@ func (ts *targetWatcherSet) stopAllLocked() {
 func startTargetWatcher(
 	tgt string,
 	scope watch.TargetScope,
-	p *profile.Profile,
-	srcs []source.Source,
+	profileName string,
 	cfgDir string,
 	guard *watch.ApplyGuard,
 ) (func(), error) {
@@ -1315,8 +1330,15 @@ func startTargetWatcher(
 				slog.Error("loading manifest", slog.String("target", tgt), slog.Any("error", loadErr))
 				return
 			}
-			// Build srcMap once per batch — shared across all changes in this
-			// callback invocation so each write-back call does not rebuild it.
+			// Re-read the profile and registry per batch, so a source removed since
+			// the watcher started never receives a write-back.
+			p, _, srcs, resolveErr := resolveProfileRoots(profileName)
+			if resolveErr != nil {
+				fmt.Fprintf(os.Stderr, "[weft] error: %v\n", resolveErr)
+				slog.Error("write-back: resolving profile", slog.String("target", tgt), slog.Any("error", resolveErr))
+				return
+			}
+			// Build srcMap once per batch, shared across all changes in this callback.
 			// cf. Java: compute a HashMap<String,Source> before the for-each loop.
 			wbSrcMap := buildSrcMap(srcs)
 			// Re-check for conflicts on every batch rather than reusing the apply's

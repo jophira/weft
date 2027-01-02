@@ -5,9 +5,11 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/jophira/weft/internal/manifest"
 	"github.com/jophira/weft/internal/profile"
+	"github.com/jophira/weft/internal/source"
 	"github.com/jophira/weft/internal/watch"
 )
 
@@ -59,7 +61,7 @@ func TestTargetWatcherSet_RebuildsWhenApplyAddsADirectory(t *testing.T) {
 
 	ts := &targetWatcherSet{}
 	t.Cleanup(ts.stopAll)
-	if err := ts.rebuild(targetScopeProfile(), nil, cfgDir, &guard); err != nil {
+	if err := ts.rebuild(targetScopeProfile(), cfgDir, &guard); err != nil {
 		t.Fatalf("initial rebuild: %v", err)
 	}
 
@@ -72,7 +74,7 @@ func TestTargetWatcherSet_RebuildsWhenApplyAddsADirectory(t *testing.T) {
 	// The apply: a first agents/ file lands in a target that had none.
 	seedTargetManifest(t, cfgDir, targetRoot, "CLAUDE.md", "agents/reviewer.md")
 
-	if err := ts.rebuild(targetScopeProfile(), nil, cfgDir, &guard); err != nil {
+	if err := ts.rebuild(targetScopeProfile(), cfgDir, &guard); err != nil {
 		t.Fatalf("rebuild after apply: %v", err)
 	}
 
@@ -95,14 +97,14 @@ func TestTargetWatcherSet_LeavesAnUnchangedScopeAlone(t *testing.T) {
 	ts := &targetWatcherSet{}
 	t.Cleanup(ts.stopAll)
 	p := targetScopeProfile()
-	if err := ts.rebuild(p, nil, cfgDir, &guard); err != nil {
+	if err := ts.rebuild(p, cfgDir, &guard); err != nil {
 		t.Fatalf("initial rebuild: %v", err)
 	}
 	first := ts.stops["claude-code"]
 
 	// An apply that changes file contents but no directory: same scope.
 	seedTargetManifest(t, cfgDir, targetRoot, "CLAUDE.md")
-	if err := ts.rebuild(p, nil, cfgDir, &guard); err != nil {
+	if err := ts.rebuild(p, cfgDir, &guard); err != nil {
 		t.Fatalf("second rebuild: %v", err)
 	}
 
@@ -128,7 +130,7 @@ func TestTargetWatcherSet_DropsATargetWithNoManifest(t *testing.T) {
 	ts := &targetWatcherSet{}
 	t.Cleanup(ts.stopAll)
 	p := targetScopeProfile()
-	if err := ts.rebuild(p, nil, cfgDir, &guard); err != nil {
+	if err := ts.rebuild(p, cfgDir, &guard); err != nil {
 		t.Fatalf("initial rebuild: %v", err)
 	}
 	if len(ts.stops) != 1 {
@@ -138,7 +140,7 @@ func TestTargetWatcherSet_DropsATargetWithNoManifest(t *testing.T) {
 	if err := os.RemoveAll(filepath.Join(cfgDir, "manifests")); err != nil {
 		t.Fatal(err)
 	}
-	if err := ts.rebuild(p, nil, cfgDir, &guard); err != nil {
+	if err := ts.rebuild(p, cfgDir, &guard); err != nil {
 		t.Fatalf("rebuild after manifest removal: %v", err)
 	}
 
@@ -147,5 +149,57 @@ func TestTargetWatcherSet_DropsATargetWithNoManifest(t *testing.T) {
 	}
 	if len(ts.dirs) != 0 {
 		t.Errorf("scope record should be dropped with the watcher, got %v", ts.dirs)
+	}
+}
+
+// A target edit made after `source remove x` must reach y, the source that is
+// left, even though the watcher started while x still owned the file.
+func TestStartTargetWatcher_writesBackToFreshSourcesAfterRemove(t *testing.T) {
+	withIsolatedConfig(t)
+	cfgDir, targetRoot, xRoot, yRoot := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
+	const rel = "notes.md"
+	writeFileT(t, filepath.Join(xRoot, rel), "old\n")
+	writeFileT(t, filepath.Join(yRoot, rel), "old\n")
+	seedTargetManifest(t, cfgDir, targetRoot, rel)
+
+	reg, _ := newRegistry()
+	_ = reg.Add(source.Source{Name: "x", Root: xRoot, Structure: source.DefaultStructure()})
+	_ = reg.Add(source.Source{Name: "y", Root: yRoot, Structure: source.DefaultStructure()})
+	pm, _ := newProfileManager()
+	if err := pm.Create(profile.Profile{
+		Name: "p", Sources: []string{"x", "y"}, Overlay: profile.OverlayCascade, Targets: []string{"claude-code"},
+	}); err != nil {
+		t.Fatalf("create profile: %v", err)
+	}
+
+	var guard watch.ApplyGuard
+	ts := &targetWatcherSet{}
+	t.Cleanup(ts.stopAll)
+	if err := ts.rebuild(targetScopeProfile(), cfgDir, &guard); err != nil {
+		t.Fatalf("rebuild: %v", err)
+	}
+	if len(ts.stops) != 1 {
+		t.Fatalf("started %d target watchers, want 1", len(ts.stops))
+	}
+
+	runCmd(t, sourceRemoveCmd, []string{"x"})
+	writeFileT(t, filepath.Join(targetRoot, rel), "edited\n")
+
+	read := func(root string) string {
+		b, err := os.ReadFile(filepath.Join(root, rel)) //nolint:gosec // test temp dir
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for read(yRoot) != "edited\n" && read(xRoot) == "old\n" && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if got := read(xRoot); got != "old\n" {
+		t.Errorf("edit was written to the removed source x: %q", got)
+	}
+	if got := read(yRoot); got != "edited\n" {
+		t.Errorf("y = %q, want the edit", got)
 	}
 }

@@ -109,8 +109,9 @@ type Source struct {
 // EnsureInstructionFile creates a minimal CLAUDE.md in the source root when the
 // source uses flat instruction mode (InstructionGlob empty or "CLAUDE.md") and
 // no instruction file exists yet. It is a no-op for hierarchical sources (a
-// glob other than the canonical name) and when the file already exists.
-// Returns true when a file was created.
+// glob other than the canonical name), when the file already exists, and when
+// the root is missing, since a missing root belongs to a removed or relocated
+// source. Returns true when a file was created.
 //
 // cf. Java: a guarded "create if absent" — Go has no Files.createFile + EXCL
 // helper, so we Stat then Write.
@@ -126,8 +127,11 @@ func (s Source) EnsureInstructionFile() (bool, error) {
 	case !os.IsNotExist(err):
 		return false, fmt.Errorf("checking %s: %w", path, err)
 	}
-	if err := os.MkdirAll(root, 0o755); err != nil {
-		return false, fmt.Errorf("creating source root %s: %w", root, err)
+	if _, err := os.Stat(root); err != nil {
+		if os.IsNotExist(err) {
+			return false, nil
+		}
+		return false, fmt.Errorf("checking source root %s: %w", root, err)
 	}
 	content := fmt.Sprintf("# %s rules\n\n<!-- weft: add this source's instructions here -->\n", s.Name)
 	if err := os.WriteFile(path, []byte(content), 0o644); err != nil { //nolint:gosec // path derived from registered source root, not user input

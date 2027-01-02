@@ -426,14 +426,30 @@ var sourceRemoveCmd = &cobra.Command{
 	Short: "Deregister a source (does not delete local files or remote)",
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
+		name := args[0]
 		reg, err := newRegistry()
 		if err != nil {
 			return err
 		}
-		if err := reg.Remove(args[0]); err != nil {
+		if _, err := reg.Get(name); err != nil {
 			return err
 		}
-		fmt.Printf("✓ Source %q removed\n", args[0])
+		// Profiles first, so a refusal leaves the registry untouched.
+		updated, err := rewriteSourceInProfiles(name, "")
+		if err != nil {
+			return err
+		}
+		if err := reg.Remove(name); err != nil {
+			return fmt.Errorf("profiles updated, but removing source %q from the registry failed: %w", name, err)
+		}
+		out := cmd.OutOrStdout()
+		fmt.Fprintf(out, "✓ Source %q removed\n", name)
+		if len(updated) == 0 {
+			fmt.Fprintln(out, "  no profiles referenced it")
+		}
+		for _, p := range updated {
+			fmt.Fprintf(out, "  updated profile %q\n", p)
+		}
 		return nil
 	},
 }
