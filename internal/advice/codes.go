@@ -42,6 +42,9 @@ const (
 	// CodeSettingsKeyHeld: a settings key changed in both its source and the
 	// harness, so weft kept both values.
 	CodeSettingsKeyHeld = "W205"
+	// CodeSettingsReleased: no source supplies a settings file weft used to
+	// manage, so the live file was left alone and is no longer managed.
+	CodeSettingsReleased = "W206"
 
 	// CodeNoProjectInstructions: the repository has no instruction file any
 	// detected harness would read, so there is nothing project-scoped to fan in.

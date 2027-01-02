@@ -61,6 +61,10 @@ type settingsPlan struct {
 // settings file. Later sources win per key. Keys weft wrote on an earlier apply
 // and no source names any more are removed; every other live key is untouched.
 //
+// When no source has a settings file at all, the live file stays as it is and
+// weft stops managing it. A moved source file looks the same as a deleted one,
+// and removing every key would drop the user's hooks and permission rules.
+//
 // A key the harness edited since weft last wrote it (Claude Code's /permissions
 // adds an allow rule this way) is written back to the source that owns it
 // rather than reverted. When the source changed the same key too, both values
@@ -104,6 +108,18 @@ func ProjectSettings(h Harness, srcs []SettingsSource, ctx ApplyCtx) error {
 	prev := m.Settings[path]
 	if len(want) == 0 && len(prev) == 0 {
 		return nil
+	}
+	if len(srcs) == 0 {
+		display := locate.Tilde(path)
+		fmt.Fprintf(applyOut(ctx), "  ! %s: no source supplies it any more, left as it is and no longer managed\n", display)
+		advice.Add(advice.Advice{
+			Code:     advice.CodeSettingsReleased,
+			Severity: advice.Warn,
+			Message:  fmt.Sprintf("no source supplies %s any more, so it was left as it is and weft no longer manages it", display),
+			Fix:      fmt.Sprintf("put the file back at harness/%s/%s in a source, or remove the keys you no longer want by hand", h.Name(), settingsFileName),
+		})
+		releaseSettings(m, path)
+		return manifest.Save(ctx.CfgDir, m)
 	}
 	rec := m.SettingsValues[path]
 
@@ -228,11 +244,7 @@ func ProjectSettings(h Harness, srcs []SettingsSource, ctx ApplyCtx) error {
 		m.Profile = ctx.ProfileName
 	}
 	if len(owners) == 0 {
-		// Owning nothing means the file is the user's again: forget its hash too,
-		// or adopt would refuse it as "already managed" for good.
-		delete(m.Settings, path)
-		delete(m.SettingsValues, path)
-		delete(m.Files, key)
+		releaseSettings(m, path)
 	} else {
 		m.Settings[path] = owners
 		m.SettingsValues[path] = values
@@ -241,6 +253,14 @@ func ProjectSettings(h Harness, srcs []SettingsSource, ctx ApplyCtx) error {
 		}
 	}
 	return manifest.Save(ctx.CfgDir, m)
+}
+
+// releaseSettings forgets a settings file weft owns nothing in any more. Its
+// hash goes too, or adopt would refuse the file as "already managed" for good.
+func releaseSettings(m *manifest.Manifest, path string) {
+	delete(m.Settings, path)
+	delete(m.SettingsValues, path)
+	delete(m.Files, settingsManifestKey(path))
 }
 
 // readLiveSettings reads the live settings file. A missing or blank file reads
