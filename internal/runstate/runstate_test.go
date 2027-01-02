@@ -47,6 +47,32 @@ func TestWriteRead_roundtrip_livePID(t *testing.T) {
 	}
 }
 
+func TestWrite_RoundTripsHandoff(t *testing.T) {
+	dir := t.TempDir()
+	want := runstate.RunState{
+		PID:            os.Getpid(),
+		Profile:        "p",
+		ConfigDir:      dir,
+		StartedAt:      time.Now().Add(-time.Minute).UTC(),
+		HandoffAt:      time.Now().UTC(),
+		HandoffProfile: "q",
+		HandoffError:   "boom",
+	}
+	if err := runstate.Write(dir, want); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	got, err := runstate.Read(dir)
+	if err != nil || got == nil {
+		t.Fatalf("Read = %+v, %v", got, err)
+	}
+	if !got.HandoffAt.Equal(want.HandoffAt) || got.HandoffProfile != want.HandoffProfile || got.HandoffError != want.HandoffError {
+		t.Errorf("Read = %+v, want handoff fields of %+v", got, want)
+	}
+	if !got.StartedAt.Equal(want.StartedAt) || got.Profile != want.Profile {
+		t.Errorf("Read = %+v, want %+v", got, want)
+	}
+}
+
 func TestRead_deadPID_isTreatedAsStaleAndRemoved(t *testing.T) {
 	dir := t.TempDir()
 	// PID 0x7FFFFFFF is astronomically unlikely to be live.

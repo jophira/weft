@@ -35,6 +35,10 @@ type RunState struct {
 	// death. Empty means unknown: a platform without PID namespaces, or a
 	// sidecar written before this field existed.
 	PIDNamespace string `json:"pid_namespace,omitempty"`
+	// Stamped by the watcher after each config.yaml-triggered swap, with the time it read active_profile, so a handing-off CLI can confirm it.
+	HandoffAt      time.Time `json:"handoff_at,omitempty"`
+	HandoffProfile string    `json:"handoff_profile,omitempty"`
+	HandoffError   string    `json:"handoff_error,omitempty"`
 }
 
 // Uptime reports how long the watcher has been running.

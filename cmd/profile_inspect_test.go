@@ -58,7 +58,8 @@ func TestPrintInspectText_wholeFileNamesWinner(t *testing.T) {
 	}
 }
 
-// captureStdout returns what fn writes to os.Stdout.
+// captureStdout returns what fn writes to os.Stdout. It swaps a global, so use
+// it only while no watch-loop goroutine is printing.
 func captureStdout(t *testing.T, fn func()) string {
 	t.Helper()
 	r, w, err := os.Pipe()
