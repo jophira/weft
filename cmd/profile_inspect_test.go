@@ -14,7 +14,7 @@ import (
 // A front-matter skill is projected whole under every overlay, so inspect must
 // name its winner and never report it as merged.
 func TestPrintInspectText_wholeFileNamesWinner(t *testing.T) {
-	const rel = "skills/x/SKILL.md"
+	rel := filepath.FromSlash("skills/x/SKILL.md")
 	for _, overlay := range []profile.Overlay{profile.OverlayCascade, profile.OverlayLastWins, profile.OverlayMerge} {
 		t.Run(string(overlay), func(t *testing.T) {
 			a, b := t.TempDir(), t.TempDir()

@@ -518,7 +518,7 @@ func TestMergeAndApply_duplicateSkillProjectedWhole(t *testing.T) {
 	t.Setenv("USERPROFILE", home)
 	cfgDir := t.TempDir()
 
-	const rel = "skills/s/SKILL.md"
+	rel := filepath.FromSlash("skills/s/SKILL.md")
 	aBody := "---\nname: s\ndescription: from a\n---\nbody a\n"
 	bBody := "---\nname: s\ndescription: from b\n---\nbody b\n"
 	aRoot, bRoot := t.TempDir(), t.TempDir()

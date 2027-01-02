@@ -725,7 +725,7 @@ func TestMergeRoots_wholeFile(t *testing.T) {
 				if got := readFile(t, out, tc.rel); got != want {
 					t.Errorf("staged %s = %q, want %q", tc.rel, got, want)
 				}
-				if got := attr[tc.rel]; len(got) != 2 {
+				if got := attr[filepath.FromSlash(tc.rel)]; len(got) != 2 {
 					t.Errorf("attribution[%s] = %v, want both roots", tc.rel, got)
 				}
 			})
