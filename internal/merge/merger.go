@@ -24,12 +24,10 @@ type Filter func(rel string) bool
 // Return nil, nil when the root contributes no instruction content.
 type Assembler func(root string) ([]byte, error)
 
-// NamedRoot pairs a source name with its filesystem path for use in MergeRoots.
-// The Name is used to generate attribution markers in the merged output when a
-// file has contributions from more than one source; an empty Name disables
-// attribution for that root.
+// NamedRoot pairs a source name with its filesystem path; an empty Name leaves
+// that root's copy unmarked when a file is line-merged under OverlayMerge.
 type NamedRoot struct {
-	Name string // human-readable source name (used in attribution comments)
+	Name string // source name written into attribution markers
 	Path string // absolute filesystem path to the source root
 }
 
@@ -99,21 +97,9 @@ func (m *Merger) WithTransform(fn func(root string, data []byte) []byte) *Merger
 	return c
 }
 
-// MergeRoots walks every root, collects unique relative file paths, folds each
-// file through the strategy (left to right, so later roots act as the overlay),
-// and writes results to outputDir. Returns a sorted manifest of written paths
-// and an attribution map (rel path -> contributing root indices) for files
-// assembled from more than one root.
-//
-// When a file has contributions from two or more roots that carry a non-empty
-// Name, each source's block is wrapped with attribution comments:
-//
-//	<!-- weft:source:begin name="source-name" -->
-//	...content...
-//	<!-- weft:source:end name="source-name" -->
-//
-// Single-source files are written without wrappers.
-// Hidden directories (e.g. .git) and hidden files are skipped.
+// MergeRoots writes every non-hidden file of roots into outputDir, later roots
+// acting as the overlay, and returns the sorted written paths plus the
+// contributing root indices of each multi-source file, which write-back routes by.
 func (m *Merger) MergeRoots(roots []NamedRoot, outputDir string) ([]string, map[string][]int, error) {
 	// Collect the union of relative file paths across all roots.
 	seen := map[string]struct{}{}
@@ -171,18 +157,11 @@ func (m *Merger) MergeRoots(roots []NamedRoot, outputDir string) ([]string, map[
 	return manifest, attribution, nil
 }
 
-// foldFile reads rel from each root and folds the contents using the strategy.
-// Roots that don't have the file are skipped. Returns nil if no root has it.
-// When an Assembler is configured and rel is the instruction file, the assembler
-// is called instead of reading from disk. The returned []int is the set of root
-// indices that contributed content (in order).
-//
-// When two or more roots contribute to the same file and their NamedRoot.Name is
-// non-empty, each root's block is wrapped in attribution comment markers before
-// folding so the assembled output clearly shows which source provided each section.
+// foldFile returns rel's staged bytes and the indices of the roots that
+// contributed to it, or nil when no root has non-empty content for it. Markers
+// wrap each copy only when the file is line-merged, because a whole-file copy
+// names its one source already.
 func (m *Merger) foldFile(rel string, roots []NamedRoot) ([]byte, []int, error) {
-	// Pre-collect contributions so we know whether attribution markers are needed
-	// before we start folding. We must read all roots first.
 	type contrib struct {
 		idx  int
 		data []byte
@@ -205,12 +184,19 @@ func (m *Merger) foldFile(rel string, roots []NamedRoot) ([]byte, []int, error) 
 		return nil, nil, nil
 	}
 
-	multiSource := len(contribs) > 1
+	contributors := make([]int, len(contribs))
+	bodies := make([][]byte, len(contribs))
+	for i, c := range contribs {
+		contributors[i] = c.idx
+		bodies[i] = c.data
+	}
+	if WholeFile(m.overlay, rel, bodies) {
+		return contribs[len(contribs)-1].data, contributors, nil
+	}
 
+	multiSource := len(contribs) > 1
 	var acc []byte
-	var contributors []int
 	for _, c := range contribs {
-		contributors = append(contributors, c.idx)
 		data := c.data
 		if multiSource && roots[c.idx].Name != "" {
 			data = wrapWithAttribution(data, roots[c.idx].Name)
@@ -285,8 +271,8 @@ func (m *Merger) applyTransform(root string, data []byte) []byte {
 }
 
 // collectPaths walks root and adds each non-hidden file's relative path to seen.
-// Hidden directories and files (names starting with ".") are skipped, except
-// the root directory itself which may have a hidden name (e.g. ~/.claude).
+// Hidden directories and files (names starting with ".") are skipped, except a
+// plugin directory and the root itself, which may be hidden (e.g. ~/.claude).
 func collectPaths(root string, seen map[string]struct{}) error {
 	return filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -295,7 +281,7 @@ func collectPaths(root string, seen map[string]struct{}) error {
 		// Skip hidden dirs — but never skip the root itself, which may be
 		// named with a leading dot (e.g. ~/.claude).
 		if d.IsDir() {
-			if path != root && strings.HasPrefix(d.Name(), ".") {
+			if path != root && strings.HasPrefix(d.Name(), ".") && !IsPluginDir(path) {
 				return filepath.SkipDir
 			}
 			return nil
