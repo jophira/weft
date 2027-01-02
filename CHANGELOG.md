@@ -25,6 +25,18 @@ from, so keep entries written for someone deciding whether to upgrade.
   (#351). The command waits until the watcher confirms, and exits with an error
   when it could not apply or did not answer within 30 seconds. A watcher started
   by an older weft never confirms, so restart it after upgrading.
+- **`weft update` works when the temp directory is on another filesystem**
+  (#375). It failed with `invalid cross-device link` wherever `/tmp` is a tmpfs,
+  as on many Linux systems. The download is now unpacked next to the installed
+  binary. To update from 0.4.0 or older on such a system, run
+  `TMPDIR="$(dirname "$(command -v weft)")" weft update`.
+- **`weft autostart enable` restarts a running watcher on Linux** (#374). It used
+  to keep running the old binary after an update. `weft update` now tells you
+  when to run it.
+
+### Changed
+
+- Dependencies (#376): `mcp-go` 1.10.0 and `testcontainers-go` 0.45.0.
 
 ## [0.4.0] - 2027-01-02
 

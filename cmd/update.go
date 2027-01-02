@@ -87,6 +87,16 @@ func runBrew() error {
 	return c.Run()
 }
 
+// updateTempDir creates the download directory beside the binary, because the
+// final rename cannot cross filesystems and the system temp dir is often a tmpfs.
+func updateTempDir(exe string) (string, error) {
+	dir, err := os.MkdirTemp(filepath.Dir(exe), ".weft-update-*")
+	if err != nil {
+		return "", fmt.Errorf("creating a temp dir next to %s: %w", exe, err)
+	}
+	return dir, nil
+}
+
 func selfUpdate(latest string) error {
 	if runtime.GOOS == "windows" {
 		fmt.Printf("Automatic update is not supported on Windows.\n")
@@ -94,14 +104,22 @@ func selfUpdate(latest string) error {
 		return nil
 	}
 
-	url := releaseURL(latest)
-	fmt.Printf("Downloading %s\n", url)
-
-	tmpDir, err := os.MkdirTemp("", "weft-update-*")
+	exe, err := os.Executable()
 	if err != nil {
-		return fmt.Errorf("creating temp dir: %w", err)
+		return fmt.Errorf("resolving current executable: %w", err)
+	}
+	exe, err = filepath.EvalSymlinks(exe)
+	if err != nil {
+		return fmt.Errorf("resolving symlinks: %w", err)
+	}
+	tmpDir, err := updateTempDir(exe)
+	if err != nil {
+		return err
 	}
 	defer func() { _ = os.RemoveAll(tmpDir) }()
+
+	url := releaseURL(latest)
+	fmt.Printf("Downloading %s\n", url)
 
 	archivePath := filepath.Join(tmpDir, "weft.tar.gz")
 	if err := downloadFile(url, archivePath); err != nil {
@@ -120,26 +138,26 @@ func selfUpdate(latest string) error {
 		return fmt.Errorf("extracting binary: %w", err)
 	}
 
-	exe, err := os.Executable()
-	if err != nil {
-		return fmt.Errorf("resolving current executable: %w", err)
-	}
-	exe, err = filepath.EvalSymlinks(exe)
-	if err != nil {
-		return fmt.Errorf("resolving symlinks: %w", err)
-	}
-
 	if err := os.Chmod(newBinary, 0o755); err != nil {
 		return fmt.Errorf("setting permissions: %w", err)
 	}
 
-	// Atomic replace: rename new binary over old (same filesystem assumed).
+	// Atomic replace: rename new binary over old.
 	// On Linux/macOS the running binary is not locked so this is safe.
 	if err := os.Rename(newBinary, exe); err != nil {
 		return fmt.Errorf("replacing binary: %w", err)
 	}
 
 	fmt.Printf("Updated to v%s. Run `weft version` to confirm.\n", latest)
+	if svc, svcErr := newAutostartService(); svcErr == nil {
+		if st, stErr := svc.Status(); stErr == nil && st.Running {
+			restart := "weft autostart enable"
+			if st.Profile != "" {
+				restart += " --profile " + st.Profile // without it, enable would drop the pin
+			}
+			fmt.Printf("The watcher still runs the old version. Run `%s` to restart it.\n", restart)
+		}
+	}
 	return nil
 }
 
