@@ -21,6 +21,10 @@ from, so keep entries written for someone deciding whether to upgrade.
   source's copy is now projected whole, without source markers above its front
   matter, and `weft profile inspect` names the winner. The same goes for agents
   and commands that start with front matter.
+- **`weft profile use` on the profile the watcher already serves re-applies it**
+  (#351). The command waits until the watcher confirms, and exits with an error
+  when it could not apply or did not answer within 30 seconds. A watcher started
+  by an older weft never confirms, so restart it after upgrading.
 
 ## [0.4.0] - 2027-01-02
 

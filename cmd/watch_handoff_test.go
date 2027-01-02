@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"context"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -25,28 +24,6 @@ func eventually(t *testing.T, what string, cond func() bool) {
 		}
 	}
 	t.Fatalf("timed out waiting for %s", what)
-}
-
-// captureStdout swaps os.Stdout for a pipe while fn runs. It reassigns a
-// global, so it is only safe while no watch-loop goroutine is printing.
-func captureStdout(t *testing.T, fn func()) string {
-	t.Helper()
-	r, w, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	orig := os.Stdout
-	os.Stdout = w
-	// Drain concurrently so a large write cannot block on a full pipe buffer.
-	out := make(chan string)
-	go func() {
-		b, _ := io.ReadAll(r)
-		out <- string(b)
-	}()
-	defer func() { os.Stdout = orig }()
-	fn()
-	_ = w.Close()
-	return <-out
 }
 
 // setTargets gives profile name the claude-code target (createProfile sets none).
