@@ -3,12 +3,14 @@ package cmd
 import (
 	"bytes"
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/jophira/weft/internal/rules"
+	"github.com/jophira/weft/internal/testutil"
 )
 
 // ruleTree writes a one-rule tree with a CEL detect of "true" and returns its
@@ -137,5 +139,60 @@ func TestPrintResolveManifest_FlatVsWrapped(t *testing.T) {
 	}
 	if len(wrapObj.Sources) != 2 {
 		t.Errorf("expected 2 source manifests, got %d", len(wrapObj.Sources))
+	}
+}
+
+// hookWorld builds the shared resolve fixture: an isolated config with one
+// source "pers" holding ruleFiles, an active profile over it, and a harness home
+// where Claude Code and Gemini are detected by config dir whatever is on PATH.
+// It returns the harness home.
+func hookWorld(t *testing.T, ruleFiles map[string]string) string {
+	t.Helper()
+	base := withIsolatedConfig(t)
+	// addSource writes only the files it is given, so a source with no rules
+	// still needs its root.
+	if err := os.MkdirAll(filepath.Join(base, "srcs", "pers"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	addSource(t, base, "pers", 10, ruleFiles)
+	createProfile(t, "hooky", "pers")
+	activate(t, "hooky")
+	home := isolateHomeT(t)
+	for _, d := range []string{".claude", ".gemini"} {
+		if err := os.MkdirAll(filepath.Join(home, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return home
+}
+
+// resolveHookT runs resolve on repo with the two hook variables set as given,
+// and returns stdout. Resolve flags are package globals, so they are restored.
+func resolveHookT(t *testing.T, repo, claudeDir, geminiDir string, manifest bool) string {
+	t.Helper()
+	t.Setenv("CLAUDE_PROJECT_DIR", claudeDir)
+	t.Setenv("GEMINI_PROJECT_DIR", geminiDir)
+	savedRoot, savedNoCache, savedNoWork := rulesRoot, rulesNoCache, rulesNoWork
+	savedRecord, savedManifest, savedNoProject := rulesRecord, rulesShowManife, rulesNoProject
+	t.Cleanup(func() {
+		rulesRoot, rulesNoCache, rulesNoWork = savedRoot, savedNoCache, savedNoWork
+		rulesRecord, rulesShowManife, rulesNoProject = savedRecord, savedManifest, savedNoProject
+	})
+	rulesRoot, rulesNoCache, rulesNoWork, rulesRecord, rulesShowManife, rulesNoProject = "", true, true, false, manifest, false
+	return runCmd(t, rulesResolveCmd, []string{repo})
+}
+
+func TestResolve_withoutHookEnvKeepsClaudeMd(t *testing.T) {
+	hookWorld(t, map[string]string{"one.md": testutil.RuleFile("one", "true", "ONE_RULE")})
+	repo := t.TempDir()
+	writeFileT(t, filepath.Join(repo, "CLAUDE.md"), "CLAUDE_TEXT\n")
+	writeFileT(t, filepath.Join(repo, "GEMINI.md"), "GEMINI_TEXT\n")
+
+	got := resolveHookT(t, repo, "", "", false)
+	const want = "ONE_RULE\n\n# Project instructions\n\nFrom this repository's own instruction files.\n" +
+		"\n<!-- weft:project:begin path=\"CLAUDE.md\" -->\nCLAUDE_TEXT\n<!-- weft:project:end path=\"CLAUDE.md\" -->\n" +
+		"\n<!-- weft:project:begin path=\"GEMINI.md\" -->\nGEMINI_TEXT\n<!-- weft:project:end path=\"GEMINI.md\" -->\n\n"
+	if got != want {
+		t.Errorf("stdout without the hook variable changed:\ngot  %q\nwant %q", got, want)
 	}
 }
