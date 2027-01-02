@@ -9,6 +9,12 @@ from, so keep entries written for someone deciding whether to upgrade.
 
 ## [Unreleased]
 
+### Added
+
+- **Skills can be delivered under a namespace** (#361). A source that holds
+  `skills/<name>/.claude-plugin/plugin.json` gets its skills listed in Claude
+  Code as `/<name>:<skill>`, and several sources can add to the same namespace.
+
 ### Fixed
 
 - **A skill held by two sources keeps its description** (#350). The winning

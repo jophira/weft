@@ -702,6 +702,7 @@ func TestMergeRoots_wholeFile(t *testing.T) {
 		{name: "agent", rel: "agents/a.md", a: fmA, b: fmB},
 		{name: "command", rel: "commands/c.md", a: fmA, b: fmB},
 		{name: "only lower has front matter", rel: "skills/x/SKILL.md", a: fmA, b: plainB},
+		{name: "plugin manifest", rel: "skills/mill/.claude-plugin/plugin.json", a: `{"name":"mill"}`, b: `{"name":"mill","version":"2"}`},
 		{name: "command without front matter", rel: "commands/c.md", a: plainA, b: plainB,
 			wantMerge: wrapped("a", plainA) + wrapped("b", plainB)},
 		// The staged MCP file is harness.MCPFileName, which is mcp.yaml.
