@@ -14,7 +14,7 @@ import (
 type FileEntry struct {
 	Rel        string   // relative file path
 	Roots      []string // roots containing this file, in source order
-	WinnerRoot string   // root that wins under the strategy; "" means all sources contribute (merge)
+	WinnerRoot string   // root whose copy is projected; "" when the file is line-merged
 }
 
 // InspectReport is the result of an Inspect dry-run.
@@ -72,6 +72,7 @@ func (m *Merger) Inspect(roots []string) (*InspectReport, error) {
 			continue
 		}
 		var present []string
+		var datas [][]byte
 		for _, root := range roots {
 			if rel == instructionFile && m.assembler != nil {
 				// Use the assembler to determine whether this root contributes
@@ -83,6 +84,7 @@ func (m *Merger) Inspect(roots []string) (*InspectReport, error) {
 				}
 				if len(data) > 0 {
 					present = append(present, root)
+					datas = append(datas, data)
 				}
 			} else {
 				// Emptiness, not existence: foldFile skips empty and
@@ -91,20 +93,16 @@ func (m *Merger) Inspect(roots []string) (*InspectReport, error) {
 				data, err := os.ReadFile(filepath.Join(root, rel))
 				if err == nil && len(bytes.TrimSpace(data)) > 0 {
 					present = append(present, root)
+					datas = append(datas, data)
 				}
 			}
 		}
 		if len(present) == 0 {
 			continue
 		}
-		var winner string
-		switch {
-		case len(present) == 1:
-			winner = present[0]
-		case m.overlay == profile.OverlayMerge:
-			winner = "" // all sources contribute; no single winner
-		default:
-			winner = present[len(present)-1] // cascade / last-wins: last overlay wins
+		winner := present[len(present)-1]
+		if len(present) > 1 && !WholeFile(m.overlay, rel, datas) {
+			winner = "" // line-merged: every source contributes
 		}
 		entries = append(entries, FileEntry{
 			Rel:        rel,

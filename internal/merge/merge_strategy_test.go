@@ -137,3 +137,31 @@ func TestForOverlay_unknown_defaultsCascade(t *testing.T) {
 		t.Errorf("default overlay strategy = %q, want overlay to win (cascade behaviour)", got)
 	}
 }
+
+func TestWholeFile(t *testing.T) {
+	fm := []byte("---\nname: x\n---\nbody\n")
+	plain := []byte("body\n")
+	cases := []struct {
+		name    string
+		overlay profile.Overlay
+		rel     string
+		bodies  [][]byte
+		want    bool
+	}{
+		{"cascade plain", profile.OverlayCascade, "commands/c.md", [][]byte{plain, plain}, true},
+		{"last-wins plain", profile.OverlayLastWins, "commands/c.md", [][]byte{plain, plain}, true},
+		{"cascade instruction", profile.OverlayCascade, "CLAUDE.md", [][]byte{plain, plain}, true},
+		{"merge instruction with front matter", profile.OverlayMerge, "CLAUDE.md", [][]byte{fm, fm}, false},
+		{"merge plain", profile.OverlayMerge, "commands/c.md", [][]byte{plain, plain}, false},
+		{"merge skill front matter", profile.OverlayMerge, "skills/x/SKILL.md", [][]byte{fm, fm}, true},
+		{"merge only lower has front matter", profile.OverlayMerge, "agents/a.md", [][]byte{fm, plain}, true},
+		{"merge nil bodies", profile.OverlayMerge, "commands/c.md", nil, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := merge.WholeFile(tc.overlay, tc.rel, tc.bodies); got != tc.want {
+				t.Errorf("WholeFile(%s, %s) = %v, want %v", tc.overlay, tc.rel, got, tc.want)
+			}
+		})
+	}
+}

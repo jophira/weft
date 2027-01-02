@@ -550,3 +550,89 @@ func TestWriteBackMergedSource_Cascade_ThreeSources_LastWins(t *testing.T) {
 		t.Errorf("source B CLAUDE.md = %q, want unchanged %q", got, "middle\n")
 	}
 }
+
+// A whole-file target holds one source's copy, so under merge and last-wins an
+// edit must land in the winner only and leave the lower source's bytes alone.
+func TestWriteBackMergedSource_WholeFile(t *testing.T) {
+	const rel = "skills/x/SKILL.md"
+	lower := "---\nname: x\n---\nlower body\n"
+	cases := []struct{ name, body string }{
+		{name: "plain", body: "winner body\n"},
+		// A skill that documents weft's markers is still a whole-file copy.
+		{name: "mentions marker", body: "Markers look like `<!-- weft:source:begin name=\"a\" -->`.\n"},
+	}
+	for _, tc := range cases {
+		winner := "---\nname: x\n---\n" + tc.body
+		edited := winner + "EDITED\n"
+		for _, overlay := range []profile.Overlay{profile.OverlayMerge, profile.OverlayLastWins} {
+			t.Run(tc.name+"/"+string(overlay), func(t *testing.T) {
+				targetRoot, aRoot, bRoot := t.TempDir(), t.TempDir(), t.TempDir()
+				writeFile(t, filepath.Join(aRoot, rel), lower)
+				writeFile(t, filepath.Join(bRoot, rel), winner)
+				writeFile(t, filepath.Join(targetRoot, rel), edited)
+
+				srcs := []source.Source{newSource("a", aRoot), newSource("b", bRoot)}
+				p := &profile.Profile{Name: "test", Sources: []string{"a", "b"}, Overlay: overlay}
+				m := &manifest.Manifest{
+					Files:       map[string]string{rel: "sha256:abc"},
+					SourceFiles: map[string][]string{rel: {"a", "b"}},
+				}
+				c := watch.TargetChange{Root: targetRoot, Rel: rel}
+
+				performed, err := writeBackMergedSource(m, c, p, srcs)
+				if err != nil {
+					t.Fatalf("writeBackMergedSource: %v", err)
+				}
+				if !performed {
+					t.Fatal("expected performed=true")
+				}
+				if got := readFile(t, filepath.Join(bRoot, rel)); got != edited {
+					t.Errorf("winner = %q, want %q", got, edited)
+				}
+				if got := readFile(t, filepath.Join(aRoot, rel)); got != lower {
+					t.Errorf("lower source = %q, want unchanged %q", got, lower)
+				}
+			})
+		}
+	}
+}
+
+// An edit to a target an older weft wrote as both copies appended must go
+// back line by line, or the winner receives the lower copy too.
+func TestWriteBackMergedSource_WholeFile_legacyWrappedTarget(t *testing.T) {
+	const rel = "skills/x/SKILL.md"
+	lower := "---\nname: x\n---\nlower body\n"
+	winner := "---\nname: x\n---\nwinner body\n"
+	wrappedEdited := "<!-- weft:source:begin name=\"a\" -->\n" + lower +
+		"<!-- weft:source:end name=\"a\" -->\n" +
+		"<!-- weft:source:begin name=\"b\" -->\n" +
+		"---\nname: x\n---\nwinner body EDITED\n" +
+		"<!-- weft:source:end name=\"b\" -->\n"
+
+	targetRoot, aRoot, bRoot := t.TempDir(), t.TempDir(), t.TempDir()
+	writeFile(t, filepath.Join(aRoot, rel), lower)
+	writeFile(t, filepath.Join(bRoot, rel), winner)
+	writeFile(t, filepath.Join(targetRoot, rel), wrappedEdited)
+
+	srcs := []source.Source{newSource("a", aRoot), newSource("b", bRoot)}
+	p := &profile.Profile{Name: "test", Sources: []string{"a", "b"}, Overlay: profile.OverlayMerge}
+	m := &manifest.Manifest{
+		Files:       map[string]string{rel: "sha256:abc"},
+		SourceFiles: map[string][]string{rel: {"a", "b"}},
+	}
+	c := watch.TargetChange{Root: targetRoot, Rel: rel}
+
+	performed, err := writeBackMergedSource(m, c, p, srcs)
+	if err != nil {
+		t.Fatalf("writeBackMergedSource: %v", err)
+	}
+	if !performed {
+		t.Fatal("expected performed=true")
+	}
+	if got, want := readFile(t, filepath.Join(bRoot, rel)), "---\nname: x\n---\nwinner body EDITED\n"; got != want {
+		t.Errorf("winner = %q, want %q", got, want)
+	}
+	if got := readFile(t, filepath.Join(aRoot, rel)); got != lower {
+		t.Errorf("lower source = %q, want unchanged %q", got, lower)
+	}
+}

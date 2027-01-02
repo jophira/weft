@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/jophira/weft/internal/harness"
+	"github.com/jophira/weft/internal/manifest"
 	"github.com/jophira/weft/internal/profile"
 	"github.com/jophira/weft/internal/runstate"
 	"github.com/jophira/weft/internal/source"
@@ -506,5 +507,59 @@ func TestMergeAndApply_preservesUserContentOutsideBlock(t *testing.T) {
 	}
 	if !strings.Contains(got, "weft:begin") {
 		t.Errorf("managed block not added alongside user content:\n%s", got)
+	}
+}
+
+// A live skill that an older weft wrote marker-wrapped is weft-owned, so the
+// next apply rewrites it in place as the winner's copy with no conflict backup.
+func TestMergeAndApply_duplicateSkillProjectedWhole(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	cfgDir := t.TempDir()
+
+	const rel = "skills/s/SKILL.md"
+	aBody := "---\nname: s\ndescription: from a\n---\nbody a\n"
+	bBody := "---\nname: s\ndescription: from b\n---\nbody b\n"
+	aRoot, bRoot := t.TempDir(), t.TempDir()
+	writeFile(t, filepath.Join(aRoot, rel), aBody)
+	writeFile(t, filepath.Join(bRoot, rel), bBody)
+	ds := source.DefaultStructure()
+	srcs := []source.Source{
+		{Name: "a", Root: aRoot, Priority: 10, Structure: ds},
+		{Name: "b", Root: bRoot, Priority: 20, Structure: ds},
+	}
+	p := &profile.Profile{Name: "dup", Sources: []string{"a", "b"}, Overlay: profile.OverlayMerge, Targets: []string{"claude-code"}}
+
+	wrapped := `<!-- weft:source:begin name="a" -->` + "\n" + strings.TrimRight(aBody, "\n") +
+		"\n" + `<!-- weft:source:end name="a" -->` + "\n" +
+		`<!-- weft:source:begin name="b" -->` + "\n" + strings.TrimRight(bBody, "\n") +
+		"\n" + `<!-- weft:source:end name="b" -->` + "\n"
+	claudeDir := filepath.Join(home, ".claude")
+	target := filepath.Join(claudeDir, rel)
+	writeFile(t, target, wrapped)
+	m := &manifest.Manifest{
+		Harness:    "claude-code",
+		TargetRoot: claudeDir,
+		Files:      map[string]string{rel: manifest.HashBytes([]byte(wrapped))},
+	}
+	if err := manifest.Save(cfgDir, m); err != nil {
+		t.Fatalf("seeding manifest: %v", err)
+	}
+
+	if err := mergeAndApply(p, rootsOf(srcs), srcs, cfgDir, true); err != nil {
+		t.Fatalf("mergeAndApply: %v", err)
+	}
+
+	got := readFile(t, target)
+	if got != bBody {
+		t.Errorf("target = %q, want b's bytes %q", got, bBody)
+	}
+	if !strings.HasPrefix(got, "---") {
+		t.Errorf("target does not open with front matter:\n%s", got)
+	}
+	// Apply backs up only conflicts, so a missing backup dir shows the owned-update path ran.
+	if _, err := os.Stat(filepath.Join(cfgDir, "backups", "claude-code")); !os.IsNotExist(err) {
+		t.Errorf("conflict backup dir exists (err=%v), want the owned-update path", err)
 	}
 }

@@ -118,6 +118,8 @@ func stripGeneratedNote(s string) string {
 	return strings.Join(out, "\n")
 }
 
+const attributionBeginPrefix = "<!-- weft:source:begin"
+
 // stripAttributionMarkers removes <!-- weft:source:begin ... --> and
 // <!-- weft:source:end ... --> lines from s.
 func stripAttributionMarkers(s string) string {
@@ -125,7 +127,7 @@ func stripAttributionMarkers(s string) string {
 	out := lines[:0]
 	for _, line := range lines {
 		trimmed := strings.TrimSpace(line)
-		if strings.HasPrefix(trimmed, "<!-- weft:source:begin") ||
+		if strings.HasPrefix(trimmed, attributionBeginPrefix) ||
 			strings.HasPrefix(trimmed, "<!-- weft:source:end") {
 			continue
 		}
