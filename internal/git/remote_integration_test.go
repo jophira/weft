@@ -138,7 +138,7 @@ func TestClone_httpBasicAuth(t *testing.T) {
 	auth := &gogithttp.BasicAuth{Username: giteaUser, Password: giteaPass}
 
 	dest := filepath.Join(t.TempDir(), "cloned")
-	if err := git.Clone(cloneURL, dest, "main", auth, io.Discard); err != nil {
+	if err := git.Clone(t.Context(), cloneURL, dest, "main", auth, io.Discard); err != nil {
 		t.Fatalf("Clone: %v", err)
 	}
 	// The repo has at least the auto-init commit.
@@ -162,7 +162,7 @@ func TestPush_httpBasicAuth(t *testing.T) {
 	auth := &gogithttp.BasicAuth{Username: giteaUser, Password: giteaPass}
 
 	local := filepath.Join(t.TempDir(), "local")
-	if err := git.Clone(cloneURL, local, "main", auth, io.Discard); err != nil {
+	if err := git.Clone(t.Context(), cloneURL, local, "main", auth, io.Discard); err != nil {
 		t.Fatalf("Clone: %v", err)
 	}
 
@@ -184,7 +184,7 @@ func TestPush_httpBasicAuth(t *testing.T) {
 
 	// Clone into a fresh directory and verify the file arrived.
 	verify := filepath.Join(t.TempDir(), "verify")
-	if err := git.Clone(cloneURL, verify, "main", auth, io.Discard); err != nil {
+	if err := git.Clone(t.Context(), cloneURL, verify, "main", auth, io.Discard); err != nil {
 		t.Fatalf("Clone (verify): %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(verify, "rules.md")); err != nil {

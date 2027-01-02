@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -66,11 +67,10 @@ func TestSystemdEnable_should_write_the_unit_and_start_it(t *testing.T) {
 	if !strings.Contains(string(data), opts.BinPath) {
 		t.Errorf("unit does not reference the binary:\n%s", data)
 	}
-	if !fake.called("daemon-reload") || !fake.called("enable --now "+UnitName) {
-		t.Fatalf("Enable did not reload and start the unit: %v", fake.calls)
-	}
-	if fake.called("loginctl") {
-		t.Fatal("linger must never be enabled unless explicitly requested")
+	// restart also replaces a watcher still running the binary from before an update.
+	want := []string{"systemctl --user daemon-reload", "systemctl --user enable " + UnitName, "systemctl --user restart " + UnitName}
+	if !slices.Equal(fake.calls, want) {
+		t.Fatalf("systemctl calls = %v, want %v", fake.calls, want)
 	}
 	if m := readMeta(svc.cfgDir); m == nil || m.Bin != opts.BinPath {
 		t.Fatalf("metadata not recorded: %+v", m)
@@ -124,19 +124,23 @@ func TestSystemdEnable_should_reject_a_missing_binary(t *testing.T) {
 }
 
 func TestSystemdEnable_should_roll_back_the_unit_when_systemd_rejects_it(t *testing.T) {
-	svc, fake, opts := newTestService(t)
-	fake.fail["systemctl --user enable --now "+UnitName] = true
+	for _, verb := range []string{"enable", "restart"} {
+		t.Run(verb, func(t *testing.T) {
+			svc, fake, opts := newTestService(t)
+			fake.fail["systemctl --user "+verb+" "+UnitName] = true
 
-	if err := svc.Enable(opts); err == nil {
-		t.Fatal("Enable should surface a systemd failure")
-	}
-	// A unit left on disk but never enabled is the orphan state disable is
-	// supposed to make impossible.
-	if _, err := os.Stat(svc.unitPath()); !os.IsNotExist(err) {
-		t.Fatalf("failed Enable left a unit behind: %v", err)
-	}
-	if readMeta(svc.cfgDir) != nil {
-		t.Fatal("failed Enable recorded metadata")
+			if err := svc.Enable(opts); err == nil {
+				t.Fatal("Enable should surface a systemd failure")
+			}
+			// A unit left on disk but never enabled is the orphan state disable is
+			// supposed to make impossible.
+			if _, err := os.Stat(svc.unitPath()); !os.IsNotExist(err) {
+				t.Fatalf("failed Enable left a unit behind: %v", err)
+			}
+			if readMeta(svc.cfgDir) != nil {
+				t.Fatal("failed Enable recorded metadata")
+			}
+		})
 	}
 }
 

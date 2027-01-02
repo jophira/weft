@@ -157,3 +157,19 @@ func TestVerifyChecksum_assetNameMatchesTheDownloadURL(t *testing.T) {
 		t.Errorf("asset name from the download URL = %q, want %q", name, want)
 	}
 }
+
+// The updater renames out of this directory onto the binary, so both have to be
+// on one filesystem even when the system temp dir is not.
+func TestUpdateTempDir_isBesideTheBinary(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	exe := filepath.Join(t.TempDir(), "weft")
+
+	dir, err := updateTempDir(exe)
+	if err != nil {
+		t.Fatalf("updateTempDir: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	if filepath.Dir(dir) != filepath.Dir(exe) {
+		t.Errorf("temp dir %s is not beside %s", dir, exe)
+	}
+}
